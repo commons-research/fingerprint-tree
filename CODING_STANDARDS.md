@@ -4,7 +4,7 @@ Judgement calls for review. Formatting, lints, GLOSSARY.md's avoided terms and s
 
 ## Tests
 
-- **Seams only.** Tests exercise the seams the spec names: `build_tree`'s returned edges and dropped ids, and the CLI's files. Internal partitioning, NJ and tree data structures are reached through `build_tree`; an internal unit test needs a comment saying why the seam cannot reach the behaviour.
+- **Seams only.** Tests exercise the seams the spec names: `build_tree`'s returned tree (edges, dropped ids, Blocks), the CLI's files, and the test-tooling metrics in `tests/support/metrics.rs` (tested directly so a wrong metric can't pass as a bad tree). Internal partitioning, NJ and tree data structures are reached through `build_tree`; an internal unit test needs a comment saying why the seam cannot reach the behaviour.
 - **One CLI smoke test.** CLI tests cover what only the CLI sees (TSV parsing, flags, file paths). Behaviour `build_tree` already covers is tested there, not again through the CLI.
 - **Fixed expectations.** Assert against concrete values: hand-checked edges, branch lengths, ε. An expectation computed through the code under test (a second `build_tree` call, the same helper the implementation uses) proves nothing; flag it.
 

@@ -19,7 +19,7 @@ glossary:
     #!/usr/bin/env bash
     set -euo pipefail
     hits=$(grep -rnIiwE 'vectors?|profiles?|compounds?|tips?|OTUs?|taxon|taxa|duplicates?|dissimilarity|soergel|phylogen[a-z]*|dendrograms?' \
-        src examples tests/*.rs README.md | grep -viE 'mean count vector|duplicate id' || true)
+        src examples tests/*.rs tests/support README.md | grep -viE 'mean count vector|duplicate id' || true)
     if [ -n "$hits" ]; then echo "GLOSSARY.md avoided terms:" >&2; echo "$hits" >&2; exit 1; fi
 
 # Time the release CLI at the ~1e5 scale: `just bench <biosynfoni.tsv>` preprocesses Biosynfoni's

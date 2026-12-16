@@ -325,6 +325,35 @@ struct Group {
     label: String,
     spread: Spread,
     builds: Vec<Measurement>,
+    /// Per build: Block count, mean Block size in Leaves, build time in seconds.
+    shapes: Vec<[f64; 3]>,
+}
+
+/// Block count, mean Block size and build time of one build, timed from `started`.
+fn shape(tree: &FingerprintTree, started: Instant) -> [f64; 3] {
+    let seconds = started.elapsed().as_secs_f64();
+    let blocks = tree.blocks.len();
+    let leaves: usize = tree.blocks.iter().map(Vec::len).sum();
+    [
+        leaves_as_f64(blocks),
+        leaves_as_f64(leaves) / leaves_as_f64(blocks.max(1)),
+        seconds,
+    ]
+}
+
+/// Prints Block count, mean Block size and build time per group, as mean (min–max).
+fn render_shapes(groups: &[Group]) {
+    println!("\n### Blocks and build time\n");
+    println!("| Block size | Blocks | mean Block size (Leaves) | build time (s) |");
+    println!("|---:|---|---|---|");
+    for group in groups {
+        print!("| {} |", group.label);
+        for at in 0..3 {
+            let values: Vec<f64> = group.shapes.iter().map(|shape| shape[at]).collect();
+            print!(" {} |", cell(&values, Spread::Range, Better::Lower));
+        }
+        println!();
+    }
 }
 
 struct Sample {
@@ -482,7 +511,7 @@ fn main() -> Result<()> {
     println!("- load average: {}", load_average());
     println!("- sample: {} ({rows} rows)", args.sample);
     println!(
-        "- cells: sweep rows show mean (min–max over seeds); the floor row shows mean (worst of the permutations: the largest value of a distance, the smallest of a similarity or recovery share)"
+        "- cells: sweep rows show mean (min–max over seeds); the floor row shows mean (worst of the permutations: the largest value of a distance, the smallest of a similarity or recovery share); the Blocks and build time table shows mean (min–max) on every row"
     );
     println!(
         "- sweep: block sizes {BLOCK_SIZES:?} × seeds {}..{}; floor: {} permutations",
@@ -494,8 +523,8 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let in_order: Vec<usize> = (0..rows).collect();
     let exact = exact_tree_in_order(&sample, &in_order)?;
-    eprintln!(
-        "Exact tree: {} edges, {:.1}s",
+    println!(
+        "- Exact tree: {} edges, built in {:.1}s",
         exact.edges.len(),
         started.elapsed().as_secs_f64()
     );
@@ -511,15 +540,16 @@ fn main() -> Result<()> {
         label: format!("floor ({} permutations)", FLOOR_SEEDS.len()),
         spread: Spread::Worst,
         builds: Vec::new(),
+        shapes: Vec::new(),
     };
     for seed in FLOOR_SEEDS {
+        let order = permutation(rows, seed);
         let started = Instant::now();
-        let tree = exact_tree_in_order(&sample, &permutation(rows, seed))?;
+        let tree = exact_tree_in_order(&sample, &order)?;
+        let shape = shape(&tree, started);
+        eprintln!("floor permutation {seed}: {:.1}s", shape[2]);
+        floor.shapes.push(shape);
         floor.builds.push(measure(&reference, &tree));
-        eprintln!(
-            "floor permutation {seed}: {:.1}s",
-            started.elapsed().as_secs_f64()
-        );
     }
 
     let mut groups = Vec::new();
@@ -528,24 +558,28 @@ fn main() -> Result<()> {
             label: block_size.to_string(),
             spread: Spread::Range,
             builds: Vec::new(),
+            shapes: Vec::new(),
         };
         for seed in SEEDS {
-            let started = Instant::now();
             let options = Options::default()
                 .with_block_size(block_size)
                 .with_seed(seed);
+            let started = Instant::now();
             let tree = build_tree(&sample.ids, &sample.fingerprints, &options)?;
-            group.builds.push(measure(&reference, &tree));
+            let shape = shape(&tree, started);
             eprintln!(
                 "block size {block_size}, seed {seed}: {} Blocks, {:.1}s",
                 tree.blocks.len(),
-                started.elapsed().as_secs_f64()
+                shape[2]
             );
+            group.shapes.push(shape);
+            group.builds.push(measure(&reference, &tree));
         }
         groups.push(group);
     }
     groups.push(floor);
 
+    render_shapes(&groups);
     for (at, metric) in METRICS.iter().enumerate() {
         render(at, metric, &groups);
     }

@@ -41,17 +41,29 @@ The test asserts an upper bound of 0.60 on the default block size (B = 2,000). T
 
 ### Tree fidelity: partitioned trees versus the Exact tree
 
-Reproduce (release mode; a few minutes on 8 threads, mostly the Exact tree of 5,000 Fingerprints (33 s) and its 3 permuted rebuilds for the floor (about 30 s each), which are built once and compared with every Block size and seed):
+Reproduce (release mode; a few minutes on 8 threads, mostly the Exact tree of 5,000 Fingerprints and its 3 permuted rebuilds for the floor, which are built once and compared with every Block size and seed):
 
 ```sh
 cargo run --release --example tree_fidelity > fidelity-report.md
 ```
 
-Settings of the run below: release build, 8 threads, load average 10.11 9.21 11.03 on a shared machine, the committed 5,000-Structure sample, Block sizes 2000, 1000, 500, 250, 100 and 50, seeds 0–4, and 3 permutations of the input order for the floor. Sweep cells are mean (min–max over seeds); floor cells are the mean and the worst of the 3 permutations (the largest value of a distance, the smallest of a similarity or recovery share). A partitioned build takes 2.6–3.1 s at B = 2,000 and 0.8–1.4 s at the smaller Block sizes; the timings are on standard error and do not depend on the metrics.
+Settings of the run below: release build, 8 threads, load average 3.50 3.65 6.46, the committed 5,000-Structure sample, Block sizes 2000, 1000, 500, 250, 100 and 50, seeds 0–4, and 3 permutations of the input order for the floor. Sweep cells are mean (min–max over seeds); floor cells are the mean and the worst of the 3 permutations (the largest value of a distance, the smallest of a similarity or recovery share). The Exact tree took 34.5 s.
 
 **The floor.** The floor row rebuilds the Exact tree from permuted input orders and compares it with itself; it measures how much a metric moves from tie-breaking among equal Distances alone. Here it is exactly 0 for every distance and 1 for every similarity (RF 0, clade recovery 1, Spearman 1), so tie-breaking does not explain the gap between the partitioned and Exact trees: the gap is partitioning.
 
-Blocks are much smaller than B: the partition gave 4 Blocks at B = 2,000 (about 1,250 Leaves each), 8–9 at B = 1,000 (about 590), 16–18 at B = 500 (about 300), 32–35 at B = 250 (about 150), 82–91 at B = 100 (about 58) and 160–175 at B = 50 (about 30).
+Blocks are much smaller than B. Build times exclude the metrics; every row of this table is mean (min–max).
+
+#### Blocks and build time
+
+| Block size | Blocks | mean Block size (Leaves) | build time (s) |
+|---:|---|---|---|
+| 2000 | 4.0000 (4.0000–4.0000) | 1250.0000 (1250.0000–1250.0000) | 1.9568 (1.7154–2.1250) |
+| 1000 | 8.2000 (8.0000–9.0000) | 611.1111 (555.5556–625.0000) | 0.5966 (0.4445–0.6951) |
+| 500 | 16.6000 (16.0000–18.0000) | 301.8791 (277.7778–312.5000) | 0.1579 (0.1301–0.1859) |
+| 250 | 33.2000 (32.0000–35.0000) | 150.7305 (142.8571–156.2500) | 0.0605 (0.0510–0.0765) |
+| 100 | 85.2000 (82.0000–91.0000) | 58.7719 (54.9451–60.9756) | 0.1929 (0.0477–0.4979) |
+| 50 | 166.2000 (160.0000–175.0000) | 30.1118 (28.5714–31.2500) | 0.0617 (0.0427–0.1037) |
+| floor (3 permutations) | 1.0000 (1.0000–1.0000) | 5000.0000 (5000.0000–5000.0000) | 34.5892 (33.2893–36.2497) |
 
 #### Normalised RF distance to the Exact tree
 
