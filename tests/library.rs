@@ -110,7 +110,7 @@ fn all_distances_equal_resolves_every_tie_by_creation_order() {
         &[
             ("a", "n0", 0.5),
             ("b", "n0", 0.5),
-            ("n1", "n0", 0.0),
+            ("n1", "n0", 0.5),
             ("c", "n1", 0.5),
             ("d", "n1", 0.5),
         ],
@@ -145,7 +145,7 @@ fn the_tree_is_connected_has_one_root_that_is_never_a_child_and_keeps_every_stru
 
     let mut parent_of: HashMap<&str, &str> = HashMap::new();
     for edge in &edges {
-        assert!(edge.branch_length >= 0.0);
+        assert!(edge.branch_length > 0.0);
         assert!(
             parent_of
                 .insert(edge.child.as_str(), edge.parent.as_str())
@@ -285,7 +285,7 @@ fn a_single_structure_beside_zero_fingerprints_gives_an_empty_tree() {
 fn twins_hang_from_one_parent_that_sits_where_their_fingerprint_would_be_a_leaf() {
     // Without the twin a2 this is the star of three_structures: d(a,b) = 1, d(a,c) = d(b,c) = 2/3,
     // root on the centre. The twins a and a2 replace the leaf a by a parent n1 at 1/2 from the
-    // centre, with both twins at distance 0.
+    // centre, with both twins on ε-edges: half the smallest Distance, 2/3.
     let tree = build_full(
         &["a", "a2", "b", "c"],
         &[&[2, 0], &[2, 0], &[0, 2], &[1, 1]],
@@ -295,8 +295,8 @@ fn twins_hang_from_one_parent_that_sits_where_their_fingerprint_would_be_a_leaf(
         &tree.edges,
         &[
             ("n1", "n0", 0.5),
-            ("a", "n1", 0.0),
-            ("a2", "n1", 0.0),
+            ("a", "n1", 1.0 / 3.0),
+            ("a2", "n1", 1.0 / 3.0),
             ("b", "n0", 0.5),
             ("c", "n0", 1.0 / 6.0),
         ],
@@ -310,23 +310,23 @@ fn two_distinct_fingerprints_one_of_them_twinned_root_between_the_twin_parent_an
         &tree.edges,
         &[
             ("n1", "n0", 0.25),
-            ("a", "n1", 0.0),
-            ("a2", "n1", 0.0),
+            ("a", "n1", 0.25),
+            ("a2", "n1", 0.25),
             ("b", "n0", 0.25),
         ],
     );
 }
 
 #[test]
-fn only_twins_hang_from_a_single_root() {
+fn only_twins_hang_from_a_single_root_on_edges_of_the_fallback_epsilon() {
     let tree = build_full(&["a", "b", "c"], &[&[1, 2], &[1, 2], &[1, 2]]);
     assert!(tree.dropped.is_empty());
     assert_edges(
         &tree.edges,
-        &[("a", "n0", 0.0), ("b", "n0", 0.0), ("c", "n0", 0.0)],
+        &[("a", "n0", 0.5), ("b", "n0", 0.5), ("c", "n0", 0.5)],
     );
     let pair = build_full(&["a", "b"], &[&[4], &[4]]);
-    assert_edges(&pair.edges, &[("a", "n0", 0.0), ("b", "n0", 0.0)]);
+    assert_edges(&pair.edges, &[("a", "n0", 0.5), ("b", "n0", 0.5)]);
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn twin_parents_have_exactly_their_twins_as_children_and_no_other_node_has_them(
         assert_eq!(under, group);
         for member in &group {
             let edge = tree.edges.iter().find(|e| e.child == *member).unwrap();
-            assert_eq!(edge.branch_length, 0.0);
+            assert!(edge.branch_length > 0.0);
         }
     }
 }
@@ -394,6 +394,107 @@ fn the_tree_of_twinned_input_is_the_tree_of_the_distinct_fingerprints_with_the_t
     assert_eq!(lengths(&twinned, "c"), lengths(&plain, "c"));
     assert_eq!(parent_length(&twinned, "b"), lengths(&plain, "b").unwrap());
     assert_eq!(parent_length(&twinned, "d"), lengths(&plain, "d").unwrap());
+}
+
+/// Smallest positive Distance among the distinct fingerprints, by brute force.
+fn smallest_positive_distance(fingerprints: &[Vec<u32>]) -> f64 {
+    let mut smallest = f64::INFINITY;
+    for (i, a) in fingerprints.iter().enumerate() {
+        for b in &fingerprints[i + 1..] {
+            let min: u32 = a.iter().zip(b).map(|(x, y)| *x.min(y)).sum();
+            let max: u32 = a.iter().zip(b).map(|(x, y)| *x.max(y)).sum();
+            let distance = 1.0 - f64::from(min) / f64::from(max);
+            if distance > 0.0 {
+                smallest = smallest.min(distance);
+            }
+        }
+    }
+    smallest
+}
+
+#[test]
+fn twin_and_non_positive_edges_get_epsilon_and_positive_edges_stay() {
+    // Distances: d(a,b) = 1, d(a,c) = d(b,c) = 2/3, so ε = 1/3. The unclamped lengths of the
+    // twinned star are 1/2, 1/2 and 1/6, all positive, and the twin edges are 0 before ε.
+    let tree = build_full(
+        &["a", "a2", "b", "c"],
+        &[&[2, 0], &[2, 0], &[0, 2], &[1, 1]],
+    );
+    let length = |child: &str| {
+        tree.edges
+            .iter()
+            .find(|e| e.child == child)
+            .unwrap()
+            .branch_length
+    };
+    let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-12);
+    near(length("a"), 1.0 / 3.0);
+    near(length("a2"), 1.0 / 3.0);
+    near(length("b"), 0.5);
+    near(length("c"), 1.0 / 6.0);
+    near(length("n1"), 0.5);
+}
+
+#[test]
+fn twin_edges_are_half_the_smallest_positive_distance_found_by_brute_force() {
+    // Wide counts give fingerprints whose count sums are spread out; the pair (0, 1) differs by
+    // one count, so it is a near-neighbour pair hidden among far ones.
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut fingerprints: Vec<Vec<u32>> = (0..120)
+        .map(|_| (0..7).map(|_| (next() % 400) as u32).collect())
+        .collect();
+    fingerprints[1] = fingerprints[0].clone();
+    fingerprints[1][3] += 1;
+    fingerprints[0][0] += 1;
+    let expected = smallest_positive_distance(&fingerprints) / 2.0;
+    let mut ids: Vec<String> = (0..fingerprints.len()).map(|i| format!("s{i}")).collect();
+    ids.push("twin".into());
+    fingerprints.push(fingerprints[17].clone());
+
+    let tree = build_tree(&ids, &fingerprints, &Options::default()).unwrap();
+    let twin = tree.edges.iter().find(|e| e.child == "twin").unwrap();
+    assert_eq!(twin.branch_length, expected);
+    assert!(tree.edges.iter().all(|e| e.branch_length > 0.0));
+}
+
+#[test]
+fn every_branch_length_is_positive_for_degenerate_inputs() {
+    // Equal Distances, Twins only, a lone distinct fingerprint twinned, and a zero beside Twins.
+    let cases: Vec<(Vec<&str>, Vec<Vec<u32>>)> = vec![
+        (
+            vec!["a", "b", "c", "d", "e"],
+            vec![
+                vec![1, 0, 0, 0, 0],
+                vec![0, 1, 0, 0, 0],
+                vec![0, 0, 1, 0, 0],
+                vec![0, 0, 0, 1, 0],
+                vec![0, 0, 0, 0, 1],
+            ],
+        ),
+        (vec!["a", "b"], vec![vec![3], vec![3]]),
+        (vec!["a", "b", "c"], vec![vec![1, 1]; 3]),
+        (
+            vec!["a", "b", "z", "c"],
+            vec![vec![5, 1], vec![5, 1], vec![0, 0], vec![5, 1]],
+        ),
+        (
+            vec!["a", "b", "c", "d"],
+            vec![vec![1], vec![1], vec![2], vec![2]],
+        ),
+    ];
+    for (ids, fingerprints) in cases {
+        let tree = build_tree(&ids, &fingerprints, &Options::default()).unwrap();
+        assert!(!tree.edges.is_empty(), "{ids:?}");
+        for edge in &tree.edges {
+            assert!(edge.branch_length > 0.0, "{ids:?}: {edge:?}");
+        }
+    }
 }
 
 fn partitioned(
@@ -486,4 +587,21 @@ fn a_zero_block_size_is_an_error() {
         build_tree(&ids, &fingerprints, &options),
         Err(Error::InvalidBlockSize)
     );
+}
+
+#[test]
+fn partitioned_trees_with_twins_have_only_positive_branch_lengths() {
+    let (mut ids, mut fingerprints) = scattered(150, 4);
+    for source in [2usize, 40, 90] {
+        ids.push(format!("twin{source}"));
+        fingerprints.push(fingerprints[source].clone());
+    }
+    let options = Options::default().with_block_size(20);
+    let tree = build_tree(&ids, &fingerprints, &options).unwrap();
+    for id in &ids {
+        assert!(tree.edges.iter().any(|e| &e.child == id), "{id} is missing");
+    }
+    for edge in &tree.edges {
+        assert!(edge.branch_length > 0.0, "{edge:?}");
+    }
 }
