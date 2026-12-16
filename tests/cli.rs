@@ -55,7 +55,68 @@ fn tsv_in_edge_table_out() {
          b\tn2\t0.4375\n\
          d\tn2\t0.0625\n"
     );
-    assert_eq!(files(&dir), ["edges.tsv", "in.tsv"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("edges.dropped.tsv")).unwrap(),
+        "id\n"
+    );
+    assert_eq!(files(&dir), ["edges.dropped.tsv", "edges.tsv", "in.tsv"]);
+}
+
+#[test]
+fn zero_fingerprint_structures_go_to_the_dropped_file_next_to_the_output_by_default() {
+    let dir = scratch_dir("dropped");
+    fs::write(
+        dir.join("in.tsv"),
+        "id\tx\ty\nz1\t0\t0\na\t1\t0\na2\t1\t0\nb\t0\t1\nz2\t0\t0\n",
+    )
+    .unwrap();
+    let out = fingerprint_tree(&dir, &["-o", "tree.v1.tsv", "in.tsv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("tree.v1.dropped.tsv")).unwrap(),
+        "id\nz1\nz2\n"
+    );
+    // Twins a and a2 share the parent n1; the dropped structures are not in the tree.
+    assert_eq!(
+        fs::read_to_string(dir.join("tree.v1.tsv")).unwrap(),
+        "child\tparent\tbranch_length\n\
+         n1\tn0\t0.5\n\
+         a\tn1\t0\n\
+         a2\tn1\t0\n\
+         b\tn0\t0.5\n"
+    );
+    assert_eq!(
+        files(&dir),
+        ["in.tsv", "tree.v1.dropped.tsv", "tree.v1.tsv"]
+    );
+}
+
+#[test]
+fn dropped_path_can_be_chosen() {
+    let dir = scratch_dir("dropped-path");
+    fs::write(dir.join("in.tsv"), "id\tx\na\t0\nb\t2\n").unwrap();
+    let out = fingerprint_tree(
+        &dir,
+        &["-o", "edges.tsv", "--dropped", "left_out.tsv", "in.tsv"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("left_out.tsv")).unwrap(),
+        "id\na\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("edges.tsv")).unwrap(),
+        "child\tparent\tbranch_length\n"
+    );
+    assert_eq!(files(&dir), ["edges.tsv", "in.tsv", "left_out.tsv"]);
 }
 
 #[test]
