@@ -22,6 +22,70 @@ pub fn leaf_index(ids: &[String]) -> LeafIndex<'_> {
         .collect()
 }
 
+/// The tree induced on the Leaves of `leaves`: every other Leaf is removed, branches no Leaf
+/// hangs from go with them, and each node left with one child is contracted into the branch
+/// below it (lengths add up), so a one-child root disappears and its child becomes the root.
+/// Nodes that remain keep their names. Fewer than two Leaves give no edges.
+pub fn restrict(edges: &[Edge], leaves: &LeafIndex<'_>) -> Vec<Edge> {
+    let mut children: HashMap<&str, Vec<(&str, f64)>> = HashMap::new();
+    let mut non_roots = HashSet::new();
+    for edge in edges {
+        children
+            .entry(&edge.parent)
+            .or_default()
+            .push((&edge.child, edge.branch_length));
+        non_roots.insert(edge.child.as_str());
+    }
+    let Some(root) = edges
+        .iter()
+        .map(|e| e.parent.as_str())
+        .find(|p| !non_roots.contains(p))
+    else {
+        return Vec::new();
+    };
+
+    let mut order = vec![root];
+    let mut at = 0;
+    while at < order.len() {
+        if let Some(below) = children.get(order[at]) {
+            order.extend(below.iter().map(|&(child, _)| child));
+        }
+        at += 1;
+    }
+
+    // What remains of each subtree: its top node and the length of the contracted path above it.
+    let mut top: HashMap<&str, (&str, f64)> = HashMap::new();
+    let mut induced = Vec::new();
+    for &node in order.iter().rev() {
+        match children.get(node) {
+            None => {
+                if leaves.contains_key(node) {
+                    top.insert(node, (node, 0.0));
+                }
+            }
+            Some(below) => {
+                let mut kept = below.iter().filter_map(|&(child, length)| {
+                    top.remove(child).map(|(n, extra)| (n, length + extra))
+                });
+                let Some(first) = kept.next() else { continue };
+                let Some(second) = kept.next() else {
+                    top.insert(node, first);
+                    continue;
+                };
+                for (child, length) in [first, second].into_iter().chain(kept) {
+                    induced.push(Edge {
+                        child: child.to_owned(),
+                        parent: node.to_owned(),
+                        branch_length: length,
+                    });
+                }
+                top.insert(node, (node, 0.0));
+            }
+        }
+    }
+    induced
+}
+
 /// The non-trivial unrooted bipartitions of a tree, each as the bitset over `index` of the side
 /// that does not contain leaf 0. Multifurcations (Twins) simply contribute fewer bipartitions;
 /// the two edges at a degree-2 root describe one bipartition and collapse in the set.
@@ -89,8 +153,13 @@ pub fn bipartitions(edges: &[Edge], index: &LeafIndex<'_>) -> HashSet<Vec<u64>> 
 /// bipartitions of both trees (which is the maximum also for non-binary trees).
 pub fn normalised_rf(a: &[Edge], b: &[Edge], ids: &[String]) -> f64 {
     let index = leaf_index(ids);
-    let (a, b) = (bipartitions(a, &index), bipartitions(b, &index));
-    let shared = a.intersection(&b).count();
+    normalised_rf_of(&bipartitions(a, &index), &bipartitions(b, &index))
+}
+
+/// [`normalised_rf`] of two trees given by their [`bipartitions`]: it is NaN when neither tree
+/// has a non-trivial bipartition (the maximum is zero), as for a Block of fewer than 4 Leaves.
+pub fn normalised_rf_of(a: &HashSet<Vec<u64>>, b: &HashSet<Vec<u64>>) -> f64 {
+    let shared = a.intersection(b).count();
     let distance = a.len() + b.len() - 2 * shared;
     let (distance, maximum) = (
         u32::try_from(distance).unwrap(),
@@ -274,6 +343,39 @@ pub fn recovery_by_band(clades: &[Vec<u64>], distances: &[usize]) -> [Option<f64
     })
 }
 
+/// The Block of each Leaf of `index`, numbered in the order of `blocks` (the Structure ids of
+/// each Block). Every Leaf of the index must be in exactly one Block.
+pub fn block_of_leaf(blocks: &[Vec<String>], index: &LeafIndex<'_>) -> Vec<usize> {
+    let mut block_of = vec![usize::MAX; index.len()];
+    for (block, ids) in blocks.iter().enumerate() {
+        for id in ids {
+            block_of[index[id.as_str()]] = block;
+        }
+    }
+    assert!(
+        !block_of.contains(&usize::MAX),
+        "every Leaf must be in a Block"
+    );
+    block_of
+}
+
+/// Whether the Leaves of `clade` (a bitset over the index of `block_of`) lie in more than one
+/// Block. Stops at the first Leaf outside the Block of the first.
+pub fn spans_blocks(clade: &[u64], block_of: &[usize]) -> bool {
+    let mut first = None;
+    for (at, &word) in clade.iter().enumerate() {
+        let mut word = word;
+        while word != 0 {
+            let block = block_of[at * 64 + word.trailing_zeros() as usize];
+            if *first.get_or_insert(block) != block {
+                return true;
+            }
+            word &= word - 1;
+        }
+    }
+    false
+}
+
 /// Leaf-to-leaf path lengths (cophenetic distances) of a tree, one per Leaf pair in the order
 /// `(0,1) (0,2) … (0,n-1) (1,2) …` over the Leaf order `ids`, ranked with ties given the average
 /// of their ranks (ranks start at 1).
@@ -374,11 +476,15 @@ pub fn cophenetic_ranks<'a>(edges: &'a [Edge], ids: &'a [String]) -> Vec<f64> {
 /// `ids`: the Pearson correlation of their [`cophenetic_ranks`]. It is NaN when either tree has
 /// all distances equal (no variance to correlate) or fewer than two Leaf pairs.
 pub fn cophenetic_spearman(a: &[Edge], b: &[Edge], ids: &[String]) -> f64 {
-    let (a, b) = (cophenetic_ranks(a, ids), cophenetic_ranks(b, ids));
+    spearman_of_ranks(&cophenetic_ranks(a, ids), &cophenetic_ranks(b, ids))
+}
+
+/// [`cophenetic_spearman`] of two trees given by their [`cophenetic_ranks`] (same Leaf order).
+pub fn spearman_of_ranks(a: &[f64], b: &[f64]) -> f64 {
     let count = a.len() as f64;
     let (mean_a, mean_b) = (a.iter().sum::<f64>() / count, b.iter().sum::<f64>() / count);
     let (mut covariance, mut variance_a, mut variance_b) = (0.0, 0.0, 0.0);
-    for (x, y) in a.iter().zip(&b) {
+    for (x, y) in a.iter().zip(b) {
         let (x, y) = (x - mean_a, y - mean_b);
         covariance += x * y;
         variance_a += x * x;
