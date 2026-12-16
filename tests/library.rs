@@ -617,3 +617,104 @@ fn partitioned_trees_with_twins_have_only_positive_branch_lengths() {
         assert!(edge.branch_length > 0.0, "{edge:?}");
     }
 }
+
+fn sorted(mut block: Vec<String>) -> Vec<String> {
+    block.sort();
+    block
+}
+
+#[test]
+fn at_or_below_the_block_size_one_block_holds_every_kept_structure() {
+    let ids = ["a", "z", "b", "c"];
+    let fingerprints: [&[u32]; 4] = [&[1, 0], &[0, 0], &[0, 3], &[2, 2]];
+    for block_size in [3, 4, 2000] {
+        let options = Options::default().with_block_size(block_size);
+        let tree = build_tree(&ids, &fingerprints, &options).unwrap();
+        assert_eq!(tree.blocks, vec![vec!["a", "b", "c"]], "B={block_size}");
+    }
+}
+
+#[test]
+fn no_kept_structure_gives_no_block() {
+    let tree = build_full(&["a", "b"], &[&[0], &[0]]);
+    assert!(tree.blocks.is_empty());
+}
+
+#[test]
+fn twins_share_the_block_of_their_fingerprint_and_zero_fingerprints_are_in_no_block() {
+    // Two well-separated groups; each holds a pair of Twins. `z` is a Zero fingerprint.
+    let ids = ["a1", "a2", "a3", "z", "b1", "b2", "b3", "a4"];
+    let fingerprints: [&[u32]; 8] = [
+        &[9, 0],
+        &[9, 0],
+        &[8, 1],
+        &[0, 0],
+        &[0, 9],
+        &[0, 9],
+        &[1, 8],
+        &[9, 1],
+    ];
+    let options = Options::default().with_block_size(4);
+    let tree = build_tree(&ids, &fingerprints, &options).unwrap();
+    assert_eq!(tree.blocks.len(), 2, "{:?}", tree.blocks);
+    let mut blocks: Vec<Vec<String>> = tree.blocks.into_iter().map(sorted).collect();
+    blocks.sort();
+    assert_eq!(
+        blocks,
+        vec![vec!["a1", "a2", "a3", "a4"], vec!["b1", "b2", "b3"]]
+    );
+}
+
+#[test]
+fn every_kept_structure_is_in_exactly_one_block_of_at_most_the_block_size_distinct_fingerprints() {
+    let (mut ids, mut fingerprints) = scattered(200, 8);
+    // Twins of the first ten, and a Zero fingerprint.
+    for i in 0..10 {
+        ids.push(format!("twin{i}"));
+        fingerprints.push(fingerprints[i].clone());
+    }
+    ids.push("zero".to_owned());
+    fingerprints.push(vec![0; 8]);
+    let options = Options::default().with_block_size(15).with_seed(3);
+    let tree = build_tree(&ids, &fingerprints, &options).unwrap();
+    assert!(tree.blocks.len() > 1);
+    let mut all: Vec<&String> = tree.blocks.iter().flatten().collect();
+    all.sort();
+    let mut expected: Vec<&String> = ids.iter().filter(|id| *id != "zero").collect();
+    expected.sort();
+    assert_eq!(all, expected);
+    let distinct = |block: &Vec<String>| {
+        block
+            .iter()
+            .map(|id| &fingerprints[ids.iter().position(|i| i == id).unwrap()])
+            .collect::<HashSet<_>>()
+            .len()
+    };
+    for block in &tree.blocks {
+        assert!(distinct(block) <= 15);
+    }
+}
+
+#[test]
+fn well_separated_groups_above_the_block_size_land_in_separate_blocks() {
+    // Three groups of ten Fingerprints, each peaked on its own count.
+    let mut ids = Vec::new();
+    let mut fingerprints = Vec::new();
+    for group in 0..3 {
+        for i in 0..10u32 {
+            ids.push(format!("g{group}_{i}"));
+            let mut counts = vec![0u32; 3];
+            counts[group] = 100 + i;
+            counts[(group + 1) % 3] = i % 2;
+            fingerprints.push(counts);
+        }
+    }
+    let options = Options::default().with_block_size(10);
+    let tree = build_tree(&ids, &fingerprints, &options).unwrap();
+    let mut blocks: Vec<Vec<String>> = tree.blocks.into_iter().map(sorted).collect();
+    blocks.sort();
+    let expected: Vec<Vec<String>> = (0..3)
+        .map(|g| sorted((0..10).map(|i| format!("g{g}_{i}")).collect()))
+        .collect();
+    assert_eq!(blocks, expected);
+}

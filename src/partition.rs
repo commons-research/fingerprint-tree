@@ -28,6 +28,26 @@ pub(crate) enum Content {
     Split(Vec<Cluster>),
 }
 
+impl Cluster {
+    /// The members of every block below this cluster, in the fixed cluster order.
+    pub(crate) fn blocks(&self) -> Vec<&[usize]> {
+        let mut blocks = Vec::new();
+        self.collect_blocks(&mut blocks);
+        blocks
+    }
+
+    fn collect_blocks<'a>(&'a self, blocks: &mut Vec<&'a [usize]>) {
+        match &self.content {
+            Content::Block(members) => blocks.push(members),
+            Content::Split(children) => {
+                for child in children {
+                    child.collect_blocks(blocks);
+                }
+            }
+        }
+    }
+}
+
 /// Partitions `fingerprints`, which must be non-empty and of equal length, into blocks of at most
 /// `block_size` (at least 1).
 pub(crate) fn partition<F: AsRef<[u32]> + Sync>(
