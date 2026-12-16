@@ -15,7 +15,7 @@
 
 use rayon::prelude::*;
 
-use crate::tree::Unrooted;
+use crate::tree::{Branch, Unrooted};
 
 const TIE_TOLERANCE: f64 = 1e-12;
 
@@ -29,7 +29,7 @@ fn improves(candidate: f64, best: f64) -> bool {
 /// Leaves are nodes `0..m`; internal nodes follow in join order.
 pub(crate) fn neighbour_joining(mut d: Vec<f64>, m: usize) -> Unrooted {
     debug_assert_eq!(d.len(), m * m);
-    let mut edges: Vec<(usize, usize, f64)> = Vec::with_capacity((2 * m).saturating_sub(3));
+    let mut edges: Vec<Branch> = Vec::with_capacity((2 * m).saturating_sub(3));
     // Matrix slot of each active node, in creation order; the node living in each slot.
     let mut active: Vec<usize> = (0..m).collect();
     let mut node_of_slot: Vec<usize> = (0..m).collect();
@@ -78,8 +78,8 @@ pub(crate) fn neighbour_joining(mut d: Vec<f64>, m: usize) -> Unrooted {
         }
         let u = next_node;
         next_node += 1;
-        edges.push((node_of_slot[i], u, li));
-        edges.push((node_of_slot[j], u, lj));
+        edges.push(Branch::new(node_of_slot[i], u, li));
+        edges.push(Branch::new(node_of_slot[j], u, lj));
         for &s in &active {
             if s != i && s != j {
                 let joined = (d[i * m + s] + d[j * m + s] - dij) / 2.0;
@@ -94,7 +94,7 @@ pub(crate) fn neighbour_joining(mut d: Vec<f64>, m: usize) -> Unrooted {
     }
 
     match active[..] {
-        [i, j] => edges.push((node_of_slot[i], node_of_slot[j], d[i * m + j])),
+        [i, j] => edges.push(Branch::new(node_of_slot[i], node_of_slot[j], d[i * m + j])),
         [a, b, c] => {
             let (dab, dac, dbc) = (d[a * m + b], d[a * m + c], d[b * m + c]);
             let mut lengths = [
@@ -116,7 +116,7 @@ pub(crate) fn neighbour_joining(mut d: Vec<f64>, m: usize) -> Unrooted {
             let centre = next_node;
             next_node += 1;
             for (slot, length) in [a, b, c].into_iter().zip(lengths) {
-                edges.push((node_of_slot[slot], centre, length));
+                edges.push(Branch::new(node_of_slot[slot], centre, length));
             }
         }
         _ => {}
@@ -157,11 +157,11 @@ mod tests {
         assert_eq!(
             tree.edges,
             [
-                (0, 4, 0.0),
-                (1, 4, 1.0),
-                (2, 5, 0.0),
-                (3, 5, 0.0),
-                (4, 5, 0.0)
+                Branch::new(0, 4, 0.0),
+                Branch::new(1, 4, 1.0),
+                Branch::new(2, 5, 0.0),
+                Branch::new(3, 5, 0.0),
+                Branch::new(4, 5, 0.0),
             ]
         );
     }
@@ -170,6 +170,13 @@ mod tests {
     fn negative_edge_of_the_final_three_way_join_is_clamped_and_charged_to_the_others() {
         // d01=1 d02=1 d12=3: lengths -1/2, 3/2, 3/2 become 0, 1, 1.
         let tree = neighbour_joining(symmetric(3, &[1.0, 1.0, 3.0]), 3);
-        assert_eq!(tree.edges, [(0, 3, 0.0), (1, 3, 1.0), (2, 3, 1.0)]);
+        assert_eq!(
+            tree.edges,
+            [
+                Branch::new(0, 3, 0.0),
+                Branch::new(1, 3, 1.0),
+                Branch::new(2, 3, 1.0),
+            ]
+        );
     }
 }

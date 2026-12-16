@@ -15,17 +15,15 @@ use rayon::prelude::*;
 use crate::distance::{Point, matrix_from};
 use crate::nj::neighbour_joining;
 use crate::partition::{Cluster, Content};
-use crate::tree::Unrooted;
+use crate::tree::{Branch, Unrooted, renumber};
 
 /// Where a joined cluster hangs: the node and the length of the edge to its centre's neighbour.
 type Attachment = (usize, f64);
 
-type Edge = (usize, usize, f64);
-
 /// The tree of one cluster. Leaf `i` is Fingerprint `i`; internal nodes are numbered
 /// `leaves + k` for `k` in `0..internal`, in an order fixed by the cluster alone.
 struct Joined {
-    edges: Vec<Edge>,
+    edges: Vec<Branch>,
     internal: usize,
 }
 
@@ -58,33 +56,32 @@ fn join<F: AsRef<[u32]> + Sync>(
     let mut edges = Vec::new();
     let mut internal = 0;
     // What each item of this level stands for: a node and the length added on its edge.
-    let (points, attachments): (Vec<Point<'_>>, Vec<Attachment>) = match &cluster.content {
-        Content::Block(members) => members
-            .iter()
-            .map(|&i| (Point::Counts(fingerprints[i].as_ref()), (i, 0.0)))
-            .unzip(),
-        Content::Split(children) => {
-            let joined: Vec<(Joined, Option<Attachment>)> = children
-                .par_iter()
-                .map(|child| join(fingerprints, child, true))
-                .collect();
-            let mut attachments = Vec::with_capacity(joined.len());
-            for (child, attachment) in joined {
-                let shift = |node: usize| if node < leaves { node } else { node + internal };
-                let (node, length) = attachment.expect("a child has a centre");
-                attachments.push((shift(node), length));
-                edges.extend(
-                    child
-                        .edges
-                        .into_iter()
-                        .map(|(a, b, l)| (shift(a), shift(b), l)),
-                );
-                internal += child.internal;
+    let (points, attachments): (Vec<Point<'_>>, Vec<Attachment>) =
+        match &cluster.content {
+            Content::Block(members) => members
+                .iter()
+                .map(|&i| (Point::Counts(fingerprints[i].as_ref()), (i, 0.0)))
+                .unzip(),
+            Content::Split(children) => {
+                let joined: Vec<(Joined, Option<Attachment>)> = children
+                    .par_iter()
+                    .map(|child| join(fingerprints, child, true))
+                    .collect();
+                let mut attachments = Vec::with_capacity(joined.len());
+                for (child, attachment) in joined {
+                    let shift =
+                        |node: usize| renumber(node, leaves, leaves + internal, |leaf| leaf);
+                    let (node, length) = attachment.expect("a child has a centre");
+                    attachments.push((shift(node), length));
+                    edges.extend(child.edges.into_iter().map(|branch| {
+                        Branch::new(shift(branch.a), shift(branch.b), branch.length)
+                    }));
+                    internal += child.internal;
+                }
+                let points = children.iter().map(|c| Point::Mean(&c.centre)).collect();
+                (points, attachments)
             }
-            let points = children.iter().map(|c| Point::Mean(&c.centre)).collect();
-            (points, attachments)
-        }
-    };
+        };
     let items = points.len();
     let mut points = points;
     if with_centre {
@@ -96,21 +93,27 @@ fn join<F: AsRef<[u32]> + Sync>(
 
     let base = leaves + internal;
     internal += local.nodes - total;
-    let place = |node: usize| -> Attachment {
-        if node < items {
-            attachments[node]
-        } else {
-            (base + node - total, 0.0)
-        }
+    // Leaf `item` of the local tree is an item of this level and carries its attachment; the
+    // centre leaf is never looked up, and internal nodes are new.
+    let attachment_of = |node: usize| -> Attachment {
+        let extra = attachments.get(node).map_or(0.0, |&(_, length)| length);
+        (
+            renumber(node, total, base, |item| attachments[item].0),
+            extra,
+        )
     };
     let mut hanging = None;
-    for &(a, b, length) in &local.edges {
-        if with_centre && (a == items || b == items) {
-            let (node, extra) = place(if a == items { b } else { a });
-            hanging = Some((node, length + extra));
+    for branch in &local.edges {
+        if with_centre && (branch.a == items || branch.b == items) {
+            let (node, extra) = attachment_of(if branch.a == items {
+                branch.b
+            } else {
+                branch.a
+            });
+            hanging = Some((node, branch.length + extra));
         } else {
-            let ((a, extra_a), (b, extra_b)) = (place(a), place(b));
-            edges.push((a, b, length + extra_a + extra_b));
+            let ((a, extra_a), (b, extra_b)) = (attachment_of(branch.a), attachment_of(branch.b));
+            edges.push(Branch::new(a, b, branch.length + extra_a + extra_b));
         }
     }
     (Joined { edges, internal }, hanging)

@@ -5,10 +5,12 @@ Builds a **Fingerprint tree**, a rooted tree over Structures, from the Tanimoto 
 ## Command line
 
 ```sh
-fingerprint-tree input.tsv -o edges.tsv [--id-column NAME] [--dropped PATH] [-j THREADS]
+fingerprint-tree input.tsv -o edges.tsv [--id-column NAME] [--dropped PATH] [--block-size 2000] [--seed 0] [-j THREADS]
 ```
 
 The input is a TSV with a header row and one Structure per row: an id column (the first by default) and one non-negative integer count per remaining column. The output is a `child`, `parent`, `branch_length` edge table that iTOL accepts; the root appears only as a parent and internal nodes are named `n<integer>`. Structures with a Zero fingerprint are left out of the tree and listed in the dropped file (header `id`, default `<output stem>.dropped.tsv`).
+
+Inputs of at most `--block-size` (B) distinct Fingerprints are joined exactly; larger ones are partitioned into blocks of at most B that are joined separately and spliced, with `--seed` fixing the partitioning. Peak memory is O(n + T·B²) for n Structures and T threads: the Fingerprints plus one block's Distance matrix per thread.
 
 Blocks and centre levels are built in parallel. `-j/--threads` sets the thread count (default: all cores); for a fixed input and `--seed` the output is byte-identical whatever the thread count. The library runs in the caller's rayon pool: call `build_tree` inside `ThreadPool::install` to choose the thread count.
 

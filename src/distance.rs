@@ -2,23 +2,12 @@
 
 use rayon::prelude::*;
 
-/// Distance between two non-zero Fingerprints of equal length.
+/// Distance between two non-zero Fingerprints or cluster centres (mean counts) of equal length,
+/// whether `u32` or `f64` counts.
 ///
-/// Both Fingerprints must have a positive count sum, otherwise the Distance is undefined.
-pub(crate) fn distance(a: &[u32], b: &[u32]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let (mut sum_min, mut sum_max) = (0u64, 0u64);
-    for (&x, &y) in a.iter().zip(b) {
-        sum_min += u64::from(x.min(y));
-        sum_max += u64::from(x.max(y));
-    }
-    debug_assert!(sum_max > 0, "distance to a Zero fingerprint is undefined");
-    1.0 - sum_min as f64 / sum_max as f64
-}
-
-/// Distance between two non-zero count vectors of equal length, whether `u32` Fingerprints or
-/// `f64` cluster centres (mean count vectors).
-pub(crate) fn tanimoto<A, B>(a: &[A], b: &[B]) -> f64
+/// Both must have a positive count sum, otherwise the Distance is undefined. Count sums of
+/// `u32` counts are exact in `f64` far beyond any realistic Fingerprint length.
+pub(crate) fn distance<A, B>(a: &[A], b: &[B]) -> f64
 where
     A: Copy + Into<f64>,
     B: Copy + Into<f64>,
@@ -46,9 +35,9 @@ impl Point<'_> {
         match (self, other) {
             (Point::Counts(a), Point::Counts(b)) => distance(a, b),
             (Point::Counts(a), Point::Mean(b)) | (Point::Mean(b), Point::Counts(a)) => {
-                tanimoto(a, b)
+                distance(a, b)
             }
-            (Point::Mean(a), Point::Mean(b)) => tanimoto(a, b),
+            (Point::Mean(a), Point::Mean(b)) => distance(a, b),
         }
     }
 }

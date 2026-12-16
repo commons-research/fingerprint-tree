@@ -8,14 +8,14 @@
 
 use rayon::prelude::*;
 
-use crate::distance::tanimoto;
+use crate::distance::distance;
 
 /// Largest number of clusters one split makes.
 const MAX_FAN_OUT: usize = 64;
 /// Lloyd iterations after seeding, at most.
 const MAX_ITERATIONS: usize = 20;
 
-/// A cluster of Fingerprints and its centre, the mean of their count vectors.
+/// A cluster of Fingerprints and its centre, their mean count vector.
 pub(crate) struct Cluster {
     pub centre: Vec<f64>,
     pub content: Content,
@@ -81,33 +81,50 @@ fn split<F: AsRef<[u32]> + Sync>(
 /// Smallest number of Fingerprints worth a task of their own when summing counts.
 const SUM_GRAIN: usize = 1024;
 
-/// Mean count vector of `members`, which must not be empty. Integer sums are exact, so they do
-/// not depend on how the work is divided.
+/// Mean count vector of `members`, which must not be empty.
 fn mean<F: AsRef<[u32]> + Sync>(fingerprints: &[F], members: &[usize]) -> Vec<f64> {
-    let width = fingerprints[members[0]].as_ref().len();
-    let sums = members
-        .par_iter()
-        .with_min_len(SUM_GRAIN)
-        .fold(
-            || vec![0u64; width],
-            |mut sums, &i| {
-                for (sum, &count) in sums.iter_mut().zip(fingerprints[i].as_ref()) {
-                    *sum += u64::from(count);
-                }
-                sums
-            },
-        )
-        .reduce(
-            || vec![0u64; width],
-            |mut total, part| {
-                for (t, p) in total.iter_mut().zip(part) {
-                    *t += p;
-                }
-                total
-            },
-        );
+    let (sums, _) = group_sums(fingerprints, members, 1, |_| 0);
     let size = members.len() as f64;
     sums.into_iter().map(|s| s as f64 / size).collect()
+}
+
+/// Count sums and sizes of `groups` groups of `members`, which must not be empty: the member at
+/// position `i` belongs to group `group_of(i)`. The sums of group `g` are
+/// `sums[g * width..(g + 1) * width]`. Integer sums are exact, so they do not depend on how the
+/// work is divided.
+fn group_sums<F, G>(
+    fingerprints: &[F],
+    members: &[usize],
+    groups: usize,
+    group_of: G,
+) -> (Vec<u64>, Vec<u64>)
+where
+    F: AsRef<[u32]> + Sync,
+    G: Fn(usize) -> usize + Sync,
+{
+    let width = fingerprints[members[0]].as_ref().len();
+    let zeroed = || (vec![0u64; groups * width], vec![0u64; groups]);
+    (0..members.len())
+        .into_par_iter()
+        .with_min_len(SUM_GRAIN)
+        .fold(zeroed, |(mut sums, mut sizes), i| {
+            let g = group_of(i);
+            sizes[g] += 1;
+            let counts = fingerprints[members[i]].as_ref();
+            for (sum, &count) in sums[g * width..(g + 1) * width].iter_mut().zip(counts) {
+                *sum += u64::from(count);
+            }
+            (sums, sizes)
+        })
+        .reduce(zeroed, |(mut sums, mut sizes), (part_sums, part_sizes)| {
+            for (t, p) in sums.iter_mut().zip(part_sums) {
+                *t += p;
+            }
+            for (t, p) in sizes.iter_mut().zip(part_sizes) {
+                *t += p;
+            }
+            (sums, sizes)
+        })
 }
 
 fn child_seed(seed: u64, index: usize) -> u64 {
@@ -148,7 +165,7 @@ fn k_means<F: AsRef<[u32]> + Sync>(
     let mut centres: Vec<Vec<f64>> = vec![point(first).iter().map(|&c| f64::from(c)).collect()];
     let mut nearest: Vec<f64> = (0..members.len())
         .into_par_iter()
-        .map(|i| tanimoto(point(i), &centres[0]).powi(2))
+        .map(|i| distance(point(i), &centres[0]).powi(2))
         .collect();
     while centres.len() < k {
         let total: f64 = nearest.iter().sum();
@@ -173,18 +190,19 @@ fn k_means<F: AsRef<[u32]> + Sync>(
         nearest
             .par_iter_mut()
             .enumerate()
-            .for_each(|(i, w)| *w = w.min(tanimoto(point(i), &centre).powi(2)));
+            .for_each(|(i, w)| *w = w.min(distance(point(i), &centre).powi(2)));
         centres.push(centre);
     }
 
-    let mut assignment = vec![usize::MAX; members.len()];
+    // Empty until the first pass assigns every member.
+    let mut assignment: Vec<usize> = Vec::new();
     for _ in 0..MAX_ITERATIONS {
         let next: Vec<usize> = (0..members.len())
             .into_par_iter()
             .map(|i| {
                 let mut best = (f64::INFINITY, 0);
                 for (c, centre) in centres.iter().enumerate() {
-                    let d = tanimoto(point(i), centre);
+                    let d = distance(point(i), centre);
                     if d < best.0 {
                         best = (d, c);
                     }
@@ -196,34 +214,8 @@ fn k_means<F: AsRef<[u32]> + Sync>(
             break;
         }
         assignment = next;
-        // Integer sums are exact, so the reduction order cannot change the centres.
         let width = centres[0].len();
-        let (sums, sizes) = (0..members.len())
-            .into_par_iter()
-            .with_min_len(SUM_GRAIN)
-            .fold(
-                || (vec![0u64; k * width], vec![0u64; k]),
-                |(mut sums, mut sizes), i| {
-                    let c = assignment[i];
-                    sizes[c] += 1;
-                    for (sum, &count) in sums[c * width..(c + 1) * width].iter_mut().zip(point(i)) {
-                        *sum += u64::from(count);
-                    }
-                    (sums, sizes)
-                },
-            )
-            .reduce(
-                || (vec![0u64; k * width], vec![0u64; k]),
-                |(mut sums, mut sizes), (part_sums, part_sizes)| {
-                    for (t, p) in sums.iter_mut().zip(part_sums) {
-                        *t += p;
-                    }
-                    for (t, p) in sizes.iter_mut().zip(part_sizes) {
-                        *t += p;
-                    }
-                    (sums, sizes)
-                },
-            );
+        let (sums, sizes) = group_sums(fingerprints, members, k, |i| assignment[i]);
         for (c, (centre, &size)) in centres.iter_mut().zip(&sizes).enumerate() {
             if size > 0 {
                 for (x, &s) in centre.iter_mut().zip(&sums[c * width..(c + 1) * width]) {
