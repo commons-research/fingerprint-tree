@@ -14,7 +14,14 @@
 //! * The **noise floor** is the same metrics between the Exact tree and the Exact trees of
 //!   the [`FLOOR_SEEDS`] seeded random permutations of the input rows. It shows how much
 //!   tie-breaking alone moves the Exact tree, so no number is read without it. Floor cells report
-//!   the mean and the maximum.
+//!   the mean and the worst build: the largest value of a distance, the smallest of a similarity
+//!   (clade recovery, Spearman correlation). An Exact tree is one Block, so its between-Block
+//!   cells are `n/a`.
+//! * The error is attributed to its stage from the Block membership of each build: **Partition
+//!   quality** (how many Leaves must move for each Block to become a clade of the Exact tree),
+//!   **within-Block fidelity** (RF and transfer distance of both trees restricted to one Block's
+//!   Leaves) and **between-Block fidelity** (recovery and transfer distance of the Exact-tree
+//!   clades that span more than one Block). Per-Block values are averaged weighted by Block size.
 //! * The **sweep** builds a partitioned tree for every block size in [`BLOCK_SIZES`] and every seed
 //!   in [`SEEDS`]. Sweep cells report the mean and the min–max over seeds.
 //!
@@ -25,15 +32,16 @@
 //!
 //! # Adding a metric
 //!
-//! A metric is one entry of [`METRICS`]: a title, its column names and a `measure` function that
-//! turns one build into one value per column. Each build, partitioned or floor, is a whole
-//! [`FingerprintTree`] (`edges`, `blocks`, `dropped`), measured against the [`Reference`] (the
-//! Exact tree and its Leaf ids; add fields there if a metric needs more). The generic [`render`]
-//! prints every entry of [`METRICS`] with its floor row, so a new metric is one `measure`
-//! function plus one entry; reuse the functions of `tests/support/metrics.rs` rather than
-//! computing anything here.
+//! A metric is one entry of [`METRICS`]: a title, its columns (a name and whether higher or lower
+//! is better, which decides the floor's worst case) and a `measure` function that turns one build
+//! into one value per column. Each build, partitioned or floor, is a whole [`FingerprintTree`]
+//! (`edges`, `blocks`, `dropped`) with what metrics share ([`Build`]), measured against the
+//! [`Reference`]: the Exact tree and everything derived from it alone, computed once (add fields
+//! there if a metric needs more). The generic [`render`] prints every entry of [`METRICS`] with
+//! its floor row, so a new metric is one `measure` function plus one entry; reuse the functions
+//! of `tests/support/metrics.rs` rather than computing anything here.
 
-use std::{env, fs, process::Command, time::Instant};
+use std::{collections::HashSet, env, fs, process::Command, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use fingerprint_tree::{FingerprintTree, Options, build_tree};
@@ -42,7 +50,8 @@ use fingerprint_tree::{FingerprintTree, Options, build_tree};
 mod metrics;
 
 use metrics::{
-    BANDS, Topology, clades, cophenetic_spearman, leaf_index, normalised_rf, recovery_by_band,
+    BANDS, LeafIndex, Topology, bipartitions, block_of_leaf, clades, cophenetic_ranks, leaf_index,
+    leaf_set, normalised_rf_of, recovery_by_band, restrict, spans_blocks, spearman_of_ranks,
 };
 
 const BLOCK_SIZES: [usize; 6] = [2000, 1000, 500, 250, 100, 50];
@@ -51,102 +60,257 @@ const SEEDS: std::ops::Range<u64> = 0..5;
 const FLOOR_SEEDS: [u64; 3] = [0, 1, 2];
 const DEFAULT_SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lotus_5k.tsv");
 
-/// What every metric is measured against.
-struct Reference {
+/// What every metric is measured against: the Exact tree and everything derived from it alone,
+/// computed once for the whole run.
+struct Reference<'a> {
     /// The Exact tree.
-    exact: FingerprintTree,
+    exact: &'a FingerprintTree,
     /// Ids of the Leaves of every tree under comparison: the input ids without the dropped ones.
-    kept: Vec<String>,
+    kept: &'a [String],
+    /// The position of each Leaf in `kept`.
+    index: LeafIndex<'a>,
+    /// The Exact tree's non-trivial bipartitions.
+    bipartitions: HashSet<Vec<u64>>,
+    /// The Exact tree's non-trivial clades.
+    clades: Vec<Vec<u64>>,
+    /// The Exact tree prepared for transfer distances of Leaf sets.
+    topology: Topology,
+    /// The ranks of the Exact tree's leaf-to-leaf path lengths.
+    ranks: Vec<f64>,
+}
+
+impl<'a> Reference<'a> {
+    fn new(exact: &'a FingerprintTree, kept: &'a [String]) -> Self {
+        let index = leaf_index(kept);
+        Self {
+            bipartitions: bipartitions(&exact.edges, &index),
+            clades: clades(&exact.edges, &index),
+            topology: Topology::new(&exact.edges, &index),
+            ranks: cophenetic_ranks(&exact.edges, kept),
+            exact,
+            kept,
+            index,
+        }
+    }
+}
+
+/// One build under comparison, with what several metrics share.
+struct Build<'a> {
+    /// A whole [`FingerprintTree`]: `edges`, `blocks` and `dropped`.
+    tree: &'a FingerprintTree,
+    /// The transfer distance to `tree` of each of the Exact tree's clades, in their order.
+    clade_distances: Vec<usize>,
+}
+
+impl<'a> Build<'a> {
+    fn new(reference: &Reference<'_>, tree: &'a FingerprintTree) -> Self {
+        let topology = Topology::new(&tree.edges, &reference.index);
+        Self {
+            tree,
+            clade_distances: topology.transfer_distances(&reference.clades),
+        }
+    }
+}
+
+/// Which way a column reads, so the noise floor can report its worst case.
+#[derive(Clone, Copy)]
+enum Better {
+    /// A distance: the worst build has the largest value.
+    Lower,
+    /// A similarity or recovery share: the worst build has the smallest value.
+    Higher,
+}
+
+/// One column of a table.
+struct Column {
+    name: &'static str,
+    better: Better,
+}
+
+const fn lower(name: &'static str) -> Column {
+    Column {
+        name,
+        better: Better::Lower,
+    }
+}
+
+const fn higher(name: &'static str) -> Column {
+    Column {
+        name,
+        better: Better::Higher,
+    }
 }
 
 /// One table of the report.
 struct Metric {
     title: &'static str,
-    /// One name per value `measure` returns.
-    columns: &'static [&'static str],
-    /// The values of one build, one per column.
-    measure: fn(&Reference, &FingerprintTree) -> Vec<f64>,
+    /// One per value `measure` returns.
+    columns: &'static [Column],
+    /// The values of one build, one per column; `NaN` (shown as `n/a`) where the metric is
+    /// undefined for that build.
+    measure: fn(&Reference, &Build) -> Vec<f64>,
 }
 
 /// The tables of the report, in print order.
 const METRICS: &[Metric] = &[
     Metric {
         title: "Normalised RF distance to the Exact tree",
-        columns: &["RF"],
+        columns: &[lower("RF")],
         measure: rf,
     },
     Metric {
         title: "Clade recovery: share of the Exact tree's non-trivial clades found exactly, by clade size (Leaves)",
-        columns: &["2–9", "10–99", "100–999", "≥1000", "all"],
+        columns: &[
+            higher("2–9"),
+            higher("10–99"),
+            higher("100–999"),
+            higher("≥1000"),
+            higher("all"),
+        ],
         measure: clade_recovery,
     },
     Metric {
         title: "Transfer distance: Leaves to move to recover an Exact-tree clade, mean over clades",
-        columns: &["mean"],
+        columns: &[lower("mean")],
         measure: transfer_distance,
     },
     Metric {
         title: "Spearman correlation of leaf-to-leaf path lengths with the Exact tree",
-        columns: &["Spearman"],
+        columns: &[higher("Spearman")],
         measure: spearman,
+    },
+    Metric {
+        title: "Partition quality: Leaves to move for a Block to become an Exact-tree clade, mean over Blocks weighted by Block size",
+        columns: &[lower("mean")],
+        measure: partition_quality,
+    },
+    Metric {
+        title: "Within-Block fidelity: both trees restricted to one Block's Leaves, mean over Blocks of 4 or more Leaves weighted by Block size",
+        columns: &[lower("RF"), lower("transfer distance")],
+        measure: within_block,
+    },
+    Metric {
+        title: "Between-Block fidelity: the Exact-tree clades that span more than one Block (n/a without such clades)",
+        columns: &[higher("clade recovery"), lower("transfer distance")],
+        measure: between_block,
     },
 ];
 
-fn rf(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
-    vec![normalised_rf(
-        &tree.edges,
-        &reference.exact.edges,
-        &reference.kept,
-    )]
+fn rf(reference: &Reference, build: &Build) -> Vec<f64> {
+    let partitioned = bipartitions(&build.tree.edges, &reference.index);
+    vec![normalised_rf_of(&partitioned, &reference.bipartitions)]
 }
 
-/// The Exact tree's non-trivial clades and the transfer distance of each to `tree`.
-fn clade_distances(reference: &Reference, tree: &FingerprintTree) -> (Vec<Vec<u64>>, Vec<usize>) {
-    let index = leaf_index(&reference.kept);
-    let exact = clades(&reference.exact.edges, &index);
-    let distances = Topology::new(&tree.edges, &index).transfer_distances(&exact);
-    (exact, distances)
-}
-
-/// Recovery per band of [`BANDS`], then over all clades; `NaN` (shown as `n/a`) where the Exact
-/// tree has no clade of that size, for example no 1000-Leaf clade in a 1,000-row run.
-fn clade_recovery(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
-    let (exact, distances) = clade_distances(reference, tree);
-    let mut values: Vec<f64> = recovery_by_band(&exact, &distances)
+/// Recovery per band of [`BANDS`], then over all clades; `NaN` where the Exact tree has no clade
+/// of that size, for example no 1000-Leaf clade in a 1,000-row run.
+fn clade_recovery(reference: &Reference, build: &Build) -> Vec<f64> {
+    let mut values: Vec<f64> = recovery_by_band(&reference.clades, &build.clade_distances)
         .into_iter()
         .map(|share| share.unwrap_or(f64::NAN))
         .collect();
     debug_assert_eq!(values.len(), BANDS.len());
-    let found = distances.iter().filter(|&&d| d == 0).count();
-    values.push(count(found) / count(exact.len()));
+    values.push(share_recovered(&build.clade_distances));
     values
 }
 
-fn transfer_distance(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
-    let (_, distances) = clade_distances(reference, tree);
-    let distances: Vec<f64> = distances.into_iter().map(count).collect();
-    vec![mean(&distances)]
+/// The share of distances that are 0; `NaN` for none.
+fn share_recovered(distances: &[usize]) -> f64 {
+    let found = distances.iter().filter(|&&d| d == 0).count();
+    count(found) / count(distances.len())
+}
+
+/// The mean of distances; `NaN` for none.
+fn mean_distance(distances: &[usize]) -> f64 {
+    count(distances.iter().sum()) / count(distances.len())
+}
+
+fn transfer_distance(_: &Reference, build: &Build) -> Vec<f64> {
+    vec![mean_distance(&build.clade_distances)]
 }
 
 fn count(n: usize) -> f64 {
     f64::from(u32::try_from(n).expect("counts fit u32"))
 }
 
-fn spearman(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
-    vec![cophenetic_spearman(
-        &tree.edges,
-        &reference.exact.edges,
-        &reference.kept,
-    )]
+fn spearman(reference: &Reference, build: &Build) -> Vec<f64> {
+    let ranks = cophenetic_ranks(&build.tree.edges, reference.kept);
+    vec![spearman_of_ranks(&ranks, &reference.ranks)]
+}
+
+/// The mean of `(weight, value)` pairs weighted by their sizes; `NaN` for none.
+fn weighted_mean(values: &[(usize, f64)]) -> f64 {
+    let total: usize = values.iter().map(|&(size, _)| size).sum();
+    values
+        .iter()
+        .map(|&(size, value)| count(size) * value)
+        .sum::<f64>()
+        / count(total)
+}
+
+fn partition_quality(reference: &Reference, build: &Build) -> Vec<f64> {
+    let moves: Vec<(usize, f64)> = build
+        .tree
+        .blocks
+        .iter()
+        .map(|block| {
+            let leaves = leaf_set(block.iter().map(String::as_str), &reference.index);
+            (
+                block.len(),
+                count(reference.topology.transfer_distance(&leaves)),
+            )
+        })
+        .collect();
+    vec![weighted_mean(&moves)]
+}
+
+/// RF and transfer distance of each Block's Leaves between the partitioned tree and the Exact
+/// tree, each restricted to those Leaves. A Block of fewer than 4 Leaves has no non-trivial
+/// bipartition and a restricted Exact tree without clades has nothing to recover; such Blocks
+/// leave the mean they cannot enter.
+fn within_block(reference: &Reference, build: &Build) -> Vec<f64> {
+    let (mut rfs, mut transfers) = (Vec::new(), Vec::new());
+    for block in build.tree.blocks.iter().filter(|block| block.len() >= 4) {
+        let index = leaf_index(block);
+        let partitioned = restrict(&build.tree.edges, &index);
+        let exact = restrict(&reference.exact.edges, &index);
+        let rf = normalised_rf_of(
+            &bipartitions(&partitioned, &index),
+            &bipartitions(&exact, &index),
+        );
+        if !rf.is_nan() {
+            rfs.push((block.len(), rf));
+        }
+        let clades = clades(&exact, &index);
+        if !clades.is_empty() {
+            let distances = Topology::new(&partitioned, &index).transfer_distances(&clades);
+            transfers.push((block.len(), mean_distance(&distances)));
+        }
+    }
+    vec![weighted_mean(&rfs), weighted_mean(&transfers)]
+}
+
+/// Recovery and transfer distance over the Exact-tree clades whose Leaves lie in more than one
+/// Block; `NaN` for both when there are none, as for a single Block.
+fn between_block(reference: &Reference, build: &Build) -> Vec<f64> {
+    let block_of = block_of_leaf(&build.tree.blocks, &reference.index);
+    let distances: Vec<usize> = reference
+        .clades
+        .iter()
+        .zip(&build.clade_distances)
+        .filter(|(clade, _)| spans_blocks(clade, &block_of))
+        .map(|(_, &distance)| distance)
+        .collect();
+    vec![share_recovered(&distances), mean_distance(&distances)]
 }
 
 /// The values of every [`METRICS`] entry for one build: `[metric][column]`.
 type Measurement = Vec<Vec<f64>>;
 
 fn measure(reference: &Reference, tree: &FingerprintTree) -> Measurement {
+    let build = Build::new(reference, tree);
     METRICS
         .iter()
-        .map(|metric| (metric.measure)(reference, tree))
+        .map(|metric| (metric.measure)(reference, &build))
         .collect()
 }
 
@@ -155,8 +319,9 @@ fn measure(reference: &Reference, tree: &FingerprintTree) -> Measurement {
 enum Spread {
     /// Mean and min–max (the sweep over seeds).
     Range,
-    /// Mean and maximum (the noise floor).
-    Max,
+    /// Mean and the worst build (the noise floor): the largest value of a distance, the
+    /// smallest of a similarity.
+    Worst,
 }
 
 /// The builds behind one table row.
@@ -268,7 +433,7 @@ fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / f64::from(count)
 }
 
-fn cell(values: &[f64], spread: Spread) -> String {
+fn cell(values: &[f64], spread: Spread, better: Better) -> String {
     if values.iter().any(|v| v.is_nan()) {
         return "n/a".to_owned();
     }
@@ -277,20 +442,31 @@ fn cell(values: &[f64], spread: Spread) -> String {
     let mean = mean(values);
     match spread {
         Spread::Range => format!("{mean:.4} ({low:.4}–{high:.4})"),
-        Spread::Max => format!("{mean:.4} (max {high:.4})"),
+        Spread::Worst => {
+            let worst = match better {
+                Better::Lower => high,
+                Better::Higher => low,
+            };
+            format!("{mean:.4} (worst {worst:.4})")
+        }
     }
 }
 
 /// Prints the table of `metrics[at]`: one row per group, one cell per column.
 fn render(at: usize, metric: &Metric, groups: &[Group]) {
     println!("\n### {}\n", metric.title);
-    println!("| Block size | {} |", metric.columns.join(" | "));
+    let names: Vec<&str> = metric.columns.iter().map(|column| column.name).collect();
+    println!("| Block size | {} |", names.join(" | "));
     println!("|---:|{}", "---|".repeat(metric.columns.len()));
     for group in groups {
         print!("| {} |", group.label);
-        for column in 0..metric.columns.len() {
-            let values: Vec<f64> = group.builds.iter().map(|build| build[at][column]).collect();
-            print!(" {} |", cell(&values, group.spread));
+        for (at_column, column) in metric.columns.iter().enumerate() {
+            let values: Vec<f64> = group
+                .builds
+                .iter()
+                .map(|build| build[at][at_column])
+                .collect();
+            print!(" {} |", cell(&values, group.spread, column.better));
         }
         println!();
     }
@@ -309,6 +485,9 @@ fn main() -> Result<()> {
     println!("- threads: {}", rayon::current_num_threads());
     println!("- load average: {}", load_average());
     println!("- sample: {} ({rows} rows)", args.sample);
+    println!(
+        "- cells: sweep rows show mean (min–max over seeds); the floor row shows mean (worst of the permutations: the largest value of a distance, the smallest of a similarity or recovery share)"
+    );
     println!(
         "- sweep: block sizes {BLOCK_SIZES:?} × seeds {}..{}; floor: {} permutations",
         SEEDS.start,
@@ -330,11 +509,11 @@ fn main() -> Result<()> {
         .filter(|id| !exact.dropped.contains(id))
         .cloned()
         .collect();
-    let reference = Reference { exact, kept };
+    let reference = Reference::new(&exact, &kept);
 
     let mut floor = Group {
         label: format!("floor ({} permutations)", FLOOR_SEEDS.len()),
-        spread: Spread::Max,
+        spread: Spread::Worst,
         builds: Vec::new(),
     };
     for seed in FLOOR_SEEDS {

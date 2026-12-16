@@ -6,8 +6,8 @@ mod metrics;
 
 use fingerprint_tree::Edge;
 use metrics::{
-    Topology, bipartitions, clade_size, clades, cophenetic_spearman, leaf_index, leaf_set,
-    normalised_rf, recovery_by_band,
+    Topology, bipartitions, block_of_leaf, clade_size, clades, cophenetic_spearman, leaf_index,
+    leaf_set, normalised_rf, recovery_by_band, restrict, spans_blocks,
 };
 
 /// Edges from `parent>child` pairs; branch lengths do not matter to topology metrics.
@@ -373,4 +373,100 @@ fn tied_distances_share_the_average_rank() {
     let second = tree(&["r>n1", "r>n2", "n1>A", "n1>C", "n2>B", "n2>D"]);
     let rho = spearman(&first, &second, "A B C D");
     assert_eq!(rho, -0.5);
+}
+
+/// The edges as sorted `parent>child:length` triples, to compare trees independent of edge order.
+fn triples(edges: &[Edge]) -> Vec<String> {
+    let mut found: Vec<String> = edges
+        .iter()
+        .map(|e| format!("{}>{}:{}", e.parent, e.child, e.branch_length))
+        .collect();
+    found.sort();
+    found
+}
+
+fn restricted(edges: &[Edge], names: &str) -> Vec<String> {
+    let ids = ids(names);
+    triples(&restrict(edges, &leaf_index(&ids)))
+}
+
+/// ((a,b)x,(c,d)y)r with every length different, so contracted paths are checked by their sums.
+const ABCD: &[&str] = &["r>x:1", "r>y:2", "x>a:3", "x>b:4", "y>c:5", "y>d:6"];
+
+#[test]
+fn restriction_keeps_the_branching_of_the_remaining_leaves() {
+    let edges = weighted_tree(ABCD);
+    // y keeps one child, so it is contracted into the branch to c: 2 + 5.
+    assert_eq!(
+        restricted(&edges, "a b c"),
+        ["r>c:7", "r>x:1", "x>a:3", "x>b:4"]
+    );
+}
+
+#[test]
+fn restriction_contracts_every_node_left_with_one_child_and_a_one_child_root() {
+    let edges = weighted_tree(ABCD);
+    // x and y both contract: r joins a and c directly, over 1 + 3 and 2 + 5.
+    assert_eq!(restricted(&edges, "a c"), ["r>a:4", "r>c:7"]);
+    // r contracts too when one side holds every kept Leaf: x becomes the root.
+    assert_eq!(restricted(&edges, "a b"), ["x>a:3", "x>b:4"]);
+}
+
+#[test]
+fn restriction_to_one_leaf_has_no_branches_and_to_every_leaf_changes_nothing() {
+    let edges = weighted_tree(ABCD);
+    assert!(restricted(&edges, "d").is_empty());
+    assert_eq!(restricted(&edges, "a b c d"), triples(&edges));
+}
+
+#[test]
+fn restriction_keeps_a_polytomy_and_a_degree_two_root_of_the_remaining_leaves() {
+    // r>(n1>(A,B), C, D): dropping B contracts n1 into the branch to A.
+    let edges = weighted_tree(&["r>n1:1", "r>C:2", "r>D:3", "n1>A:4", "n1>B:5"]);
+    assert_eq!(restricted(&edges, "A C D"), ["r>A:5", "r>C:2", "r>D:3"]);
+    // Dropping D leaves r with two branches: the degree-2 root stays.
+    assert_eq!(
+        restricted(&edges, "A B C"),
+        ["n1>A:4", "n1>B:5", "r>C:2", "r>n1:1"]
+    );
+}
+
+#[test]
+fn restricted_trees_compare_on_the_leaves_they_share() {
+    // Both trees hold a b c d e; restricted to a b c d they are ((a,b),(c,d)) and ((a,c),(b,d)),
+    // which differ in their only bipartition.
+    let first = tree(&["r>x", "r>y", "x>a", "x>b", "y>z", "y>e", "z>c", "z>d"]);
+    let second = tree(&["r>x", "r>y", "x>a", "x>c", "y>z", "y>e", "z>b", "z>d"]);
+    let names = ids("a b c d");
+    let index = leaf_index(&names);
+    let (first, second) = (restrict(&first, &index), restrict(&second, &index));
+    assert_eq!(normalised_rf(&first, &second, &names), 1.0);
+}
+
+#[test]
+fn a_clade_spans_blocks_when_its_leaves_are_not_all_in_one() {
+    let (edges, names) = three_groups();
+    let index = leaf_index(&names);
+    // Blocks as k-means might draw them: a1..a8 with b1; a9, a10 with b2..b6; all of c.
+    let mut first = self::names("a", 1..=8);
+    first.push("b1".to_owned());
+    let mut second = self::names("a", 9..=10);
+    second.extend(self::names("b", 2..=6));
+    let blocks = [first, second, self::names("c", 1..=8)];
+    let block_of = block_of_leaf(&blocks, &index);
+    assert_eq!(block_of[index["a3"]], 0);
+    assert_eq!(block_of[index["b6"]], 1);
+    assert_eq!(block_of[index["c7"]], 2);
+    let set = |ids: &[&str]| leaf_set(ids.iter().copied(), &index);
+    assert!(!spans_blocks(&set(&["a1", "a8", "b1"]), &block_of));
+    assert!(spans_blocks(&set(&["a1", "b2"]), &block_of));
+    assert!(spans_blocks(&set(&["b1", "c1"]), &block_of));
+    // The clades a1..a8 and c1..c8 sit inside a Block; a1..a10 and b1..b6 cross two.
+    let sizes: Vec<usize> = clades(&edges, &index)
+        .iter()
+        .filter(|clade| spans_blocks(clade, &block_of))
+        .map(|clade| clade_size(clade))
+        .collect();
+    assert_eq!(sizes.len(), 2);
+    assert!(sizes.contains(&10) && sizes.contains(&6));
 }
