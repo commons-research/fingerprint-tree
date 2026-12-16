@@ -41,7 +41,7 @@ use fingerprint_tree::{FingerprintTree, Options, build_tree};
 #[path = "../tests/support/metrics.rs"]
 mod metrics;
 
-use metrics::normalised_rf;
+use metrics::{cophenetic_spearman, normalised_rf};
 
 const BLOCK_SIZES: [usize; 6] = [2000, 1000, 500, 250, 100, 50];
 const SEEDS: std::ops::Range<u64> = 0..5;
@@ -67,14 +67,29 @@ struct Metric {
 }
 
 /// The tables of the report, in print order.
-const METRICS: &[Metric] = &[Metric {
-    title: "Normalised RF distance to the Exact tree",
-    columns: &["RF"],
-    measure: rf,
-}];
+const METRICS: &[Metric] = &[
+    Metric {
+        title: "Normalised RF distance to the Exact tree",
+        columns: &["RF"],
+        measure: rf,
+    },
+    Metric {
+        title: "Spearman correlation of leaf-to-leaf path lengths with the Exact tree",
+        columns: &["Spearman"],
+        measure: spearman,
+    },
+];
 
 fn rf(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
     vec![normalised_rf(
+        &tree.edges,
+        &reference.exact.edges,
+        &reference.kept,
+    )]
+}
+
+fn spearman(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
+    vec![cophenetic_spearman(
         &tree.edges,
         &reference.exact.edges,
         &reference.kept,
