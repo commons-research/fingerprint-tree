@@ -1,6 +1,23 @@
 [package]
 name = "fingerprint-tree"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
+rayon = "1"
+thiserror = { version = "2", default-features = false }
+anyhow = { version = "1", optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+
+[features]
+default = ["cli"]
+cli = ["dep:anyhow", "dep:clap"]
+
+[[bin]]
+name = "fingerprint-tree"
+path = "src/bin/fingerprint-tree.rs"
+required-features = ["cli"]
+
+[dev-dependencies]
+anyhow = "1"
+csv = "1.4.0"
