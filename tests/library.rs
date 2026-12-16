@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use fingerprint_tree::{Edge, Error, Options, build_tree};
+use fingerprint_tree::{Edge, Error, FingerprintTree, Options, build_tree};
 
 fn build(ids: &[&str], fingerprints: &[&[u32]]) -> Result<Vec<Edge>, Error> {
     build_tree(ids, fingerprints, &Options::default()).map(|tree| tree.edges)
@@ -233,10 +233,145 @@ fn ids_and_fingerprints_of_different_numbers_are_an_error() {
     );
 }
 
+fn build_full(ids: &[&str], fingerprints: &[&[u32]]) -> FingerprintTree {
+    build_tree(ids, fingerprints, &Options::default()).unwrap()
+}
+
 #[test]
-fn a_zero_fingerprint_is_an_error_until_structures_with_one_are_dropped() {
-    assert_eq!(
-        build(&["a", "b"], &[&[1], &[0]]),
-        Err(Error::ZeroFingerprint("b".into()))
+fn zero_fingerprints_are_dropped_reported_in_input_order_and_absent_from_the_edges() {
+    let tree = build_full(
+        &["z1", "a", "b", "z2"],
+        &[&[0, 0], &[1, 0], &[2, 0], &[0, 0]],
     );
+    assert_eq!(tree.dropped, ["z1", "z2"]);
+    assert_edges(&tree.edges, &[("a", "n0", 0.25), ("b", "n0", 0.25)]);
+}
+
+#[test]
+fn only_zero_fingerprints_give_an_empty_tree_and_every_id_dropped() {
+    let tree = build_full(&["a", "b"], &[&[0], &[0]]);
+    assert!(tree.edges.is_empty());
+    assert_eq!(tree.dropped, ["a", "b"]);
+}
+
+#[test]
+fn a_single_structure_beside_zero_fingerprints_gives_an_empty_tree() {
+    let tree = build_full(&["z", "a"], &[&[0, 0], &[3, 1]]);
+    assert!(tree.edges.is_empty());
+    assert_eq!(tree.dropped, ["z"]);
+}
+
+#[test]
+fn twins_hang_from_one_parent_that_sits_where_their_fingerprint_would_be_a_leaf() {
+    // Without the twin a2 this is the star of three_structures: d(a,b) = 1, d(a,c) = d(b,c) = 2/3,
+    // root on the centre. The twins a and a2 replace the leaf a by a parent n1 at 1/2 from the
+    // centre, with both twins at distance 0.
+    let tree = build_full(
+        &["a", "a2", "b", "c"],
+        &[&[2, 0], &[2, 0], &[0, 2], &[1, 1]],
+    );
+    assert!(tree.dropped.is_empty());
+    assert_edges(
+        &tree.edges,
+        &[
+            ("n1", "n0", 0.5),
+            ("a", "n1", 0.0),
+            ("a2", "n1", 0.0),
+            ("b", "n0", 0.5),
+            ("c", "n0", 1.0 / 6.0),
+        ],
+    );
+}
+
+#[test]
+fn two_distinct_fingerprints_one_of_them_twinned_root_between_the_twin_parent_and_the_other() {
+    let tree = build_full(&["a", "a2", "b"], &[&[1], &[1], &[2]]);
+    assert_edges(
+        &tree.edges,
+        &[
+            ("n1", "n0", 0.25),
+            ("a", "n1", 0.0),
+            ("a2", "n1", 0.0),
+            ("b", "n0", 0.25),
+        ],
+    );
+}
+
+#[test]
+fn only_twins_hang_from_a_single_root() {
+    let tree = build_full(&["a", "b", "c"], &[&[1, 2], &[1, 2], &[1, 2]]);
+    assert!(tree.dropped.is_empty());
+    assert_edges(
+        &tree.edges,
+        &[("a", "n0", 0.0), ("b", "n0", 0.0), ("c", "n0", 0.0)],
+    );
+    let pair = build_full(&["a", "b"], &[&[4], &[4]]);
+    assert_edges(&pair.edges, &[("a", "n0", 0.0), ("b", "n0", 0.0)]);
+}
+
+#[test]
+fn twin_parents_have_exactly_their_twins_as_children_and_no_other_node_has_them() {
+    let (mut ids, mut fingerprints) = scattered(40, 5);
+    // Twin groups of sizes 2, 3 and 4 plus a zero fingerprint, among the distinct ones.
+    for (source, copies) in [(3usize, 1usize), (10, 2), (25, 3)] {
+        for c in 0..copies {
+            ids.push(format!("twin{source}_{c}"));
+            fingerprints.push(fingerprints[source].clone());
+        }
+    }
+    ids.push("zero".into());
+    fingerprints.push(vec![0; 5]);
+    let tree = build_tree(&ids, &fingerprints, &Options::default()).unwrap();
+    assert_eq!(tree.dropped, ["zero"]);
+
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut parent_of: HashMap<&str, &str> = HashMap::new();
+    for edge in &tree.edges {
+        children.entry(&edge.parent).or_default().push(&edge.child);
+        parent_of.insert(&edge.child, &edge.parent);
+    }
+    assert!(!parent_of.contains_key("zero"));
+    for source in [3usize, 10, 25] {
+        let mut group: Vec<&str> = vec![ids[source].as_str()];
+        group.extend(
+            ids.iter()
+                .filter(|id| id.starts_with(&format!("twin{source}_")))
+                .map(String::as_str),
+        );
+        let parent = parent_of[group[0]];
+        let mut under: Vec<&str> = children[parent].clone();
+        under.sort_unstable();
+        group.sort_unstable();
+        assert_eq!(under, group);
+        for member in &group {
+            let edge = tree.edges.iter().find(|e| e.child == *member).unwrap();
+            assert_eq!(edge.branch_length, 0.0);
+        }
+    }
+}
+
+#[test]
+fn the_tree_of_twinned_input_is_the_tree_of_the_distinct_fingerprints_with_the_twins_expanded() {
+    // Distinct fingerprints only, then the same with b and d twinned: every other edge unchanged.
+    let plain = build_full(&["a", "b", "c", "d"], &[&[1], &[2], &[4], &[8]]);
+    let twinned = build_full(
+        &["a", "b", "b2", "c", "d", "d2", "d3"],
+        &[&[1], &[2], &[2], &[4], &[8], &[8], &[8]],
+    );
+    let lengths = |tree: &FingerprintTree, child: &str| {
+        tree.edges
+            .iter()
+            .find(|e| e.child == child)
+            .map(|e| e.branch_length)
+    };
+    // Twinned leaves b and d now name internal nodes in the plain tree's place: their edge
+    // lengths move to the parents, which are looked up through the twin.
+    let parent_length = |tree: &FingerprintTree, twin: &str| {
+        let parent = &tree.edges.iter().find(|e| e.child == twin).unwrap().parent;
+        lengths(tree, parent).unwrap()
+    };
+    assert_eq!(lengths(&twinned, "a"), lengths(&plain, "a"));
+    assert_eq!(lengths(&twinned, "c"), lengths(&plain, "c"));
+    assert_eq!(parent_length(&twinned, "b"), lengths(&plain, "b").unwrap());
+    assert_eq!(parent_length(&twinned, "d"), lengths(&plain, "d").unwrap());
 }

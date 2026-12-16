@@ -6,6 +6,11 @@
 //! leaf-to-leaf path. Negative neighbour-joining lengths become 0, the deficit going to the
 //! sibling edge.
 //!
+//! Structures with a Zero fingerprint are left out of the tree and listed in
+//! [`FingerprintTree::dropped`]. Twins (identical Fingerprints) are merged before neighbour
+//! joining, so it sees distinct Fingerprints only, and expanded afterwards: Twins hang as the only
+//! children of one shared parent, which sits where the merged Leaf sat, at branch length 0.
+//!
 //! Internal nodes are named `n<k>` and never collide with an id. With a fixed input the output is
 //! the same on every run and for every rayon thread count; set the thread count by running
 //! [`build_tree`] inside a rayon thread pool.
@@ -14,6 +19,7 @@ mod distance;
 mod error;
 mod nj;
 mod tree;
+mod twins;
 
 use std::collections::HashSet;
 
@@ -42,21 +48,20 @@ pub struct Edge {
 pub struct FingerprintTree {
     /// Branches in preorder from the root; empty for fewer than two Leaves.
     pub edges: Vec<Edge>,
-    /// Ids of Structures left out of the tree.
+    /// Ids of Structures with a Zero fingerprint, left out of the tree, in input order.
     pub dropped: Vec<String>,
 }
 
 /// Builds the Fingerprint tree of `ids` and their `fingerprints`.
 ///
-/// Distances are computed between all pairs, so memory grows with the square of the number of
-/// Structures.
+/// Distances are computed between all pairs of distinct Fingerprints, so memory grows with the
+/// square of their number.
 ///
 /// # Errors
 ///
 /// [`Error::LengthMismatch`] when `ids` and `fingerprints` differ in length,
-/// [`Error::DuplicateId`] for a repeated id, [`Error::EmptyFingerprint`] and
-/// [`Error::RaggedFingerprint`] when Fingerprints are empty or differ in length, and
-/// [`Error::ZeroFingerprint`] for an all-zero Fingerprint.
+/// [`Error::DuplicateId`] for a repeated id, and [`Error::EmptyFingerprint`] and
+/// [`Error::RaggedFingerprint`] when Fingerprints are empty or differ in length.
 pub fn build_tree<I, F>(
     ids: &[I],
     fingerprints: &[F],
@@ -91,16 +96,27 @@ where
         if counts.is_empty() {
             return Err(Error::EmptyFingerprint(id.as_ref().to_owned()));
         }
-        if counts.iter().all(|&c| c == 0) {
-            return Err(Error::ZeroFingerprint(id.as_ref().to_owned()));
-        }
     }
 
-    let names: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
-    let matrix = distance::distance_matrix(fingerprints);
-    let unrooted = nj::neighbour_joining(matrix, names.len());
+    let (kept, dropped): (Vec<usize>, Vec<usize>) =
+        (0..ids.len()).partition(|&s| fingerprints[s].as_ref().iter().any(|&count| count != 0));
+    let names: Vec<&str> = kept.iter().map(|&s| ids[s].as_ref()).collect();
+    let kept_fingerprints: Vec<&[u32]> = kept.iter().map(|&s| fingerprints[s].as_ref()).collect();
+
+    // The algorithm sees distinct Fingerprints only; Twins are expanded in the finished tree.
+    let twins = twins::Twins::merge(&kept_fingerprints);
+    let distinct: Vec<&[u32]> = twins
+        .representatives()
+        .into_iter()
+        .map(|s| kept_fingerprints[s])
+        .collect();
+    let matrix = distance::distance_matrix(&distinct);
+    let unrooted = twins.expand(&nj::neighbour_joining(matrix, distinct.len()));
     Ok(FingerprintTree {
         edges: tree::rooted_edges(&unrooted, &names),
-        dropped: Vec::new(),
+        dropped: dropped
+            .into_iter()
+            .map(|s| ids[s].as_ref().to_owned())
+            .collect(),
     })
 }
