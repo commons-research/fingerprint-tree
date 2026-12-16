@@ -273,3 +273,116 @@ pub fn recovery_by_band(clades: &[Vec<u64>], distances: &[usize]) -> [Option<f64
         (total[band] > 0).then(|| f64::from(found[band]) / f64::from(total[band]))
     })
 }
+
+/// Leaf-to-leaf path lengths (cophenetic distances) of a tree, one per Leaf pair in the order
+/// `(0,1) (0,2) … (0,n-1) (1,2) …` over the Leaf order `ids`, ranked with ties given the average
+/// of their ranks (ranks start at 1).
+///
+/// One traversal per Leaf fills every distance, so memory is one `f32` per pair (distances are
+/// rounded to `f32`, which also makes distances that differ only by summation order tie) plus the
+/// ranks. The root is just a node: a degree-2 root contributes both of its edges to a path.
+pub fn cophenetic_ranks<'a>(edges: &'a [Edge], ids: &'a [String]) -> Vec<f64> {
+    let leaves = ids.len();
+    // Nodes 0..leaves are the Leaves, internal nodes follow.
+    let mut node_of: HashMap<&'a str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut pairs = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let mut node = |name: &'a str| {
+            let next = node_of.len();
+            *node_of.entry(name).or_insert(next)
+        };
+        pairs.push((node(&edge.parent), node(&edge.child), edge.branch_length));
+    }
+    let nodes = node_of.len();
+
+    // Adjacency in compressed form: neighbours of `n` are `to[start[n]..start[n + 1]]`.
+    let mut start = vec![0usize; nodes + 1];
+    for &(parent, child, _) in &pairs {
+        start[parent + 1] += 1;
+        start[child + 1] += 1;
+    }
+    for n in 0..nodes {
+        start[n + 1] += start[n];
+    }
+    let mut fill = start.clone();
+    let mut to = vec![(0usize, 0f64); 2 * pairs.len()];
+    for &(parent, child, length) in &pairs {
+        to[fill[parent]] = (child, length);
+        fill[parent] += 1;
+        to[fill[child]] = (parent, length);
+        fill[child] += 1;
+    }
+
+    let pair_count = leaves * leaves.saturating_sub(1) / 2;
+    assert!(u32::try_from(pair_count).is_ok(), "too many Leaf pairs");
+    let mut packed = Vec::with_capacity(pair_count);
+    let mut distance = vec![0f64; nodes];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for from in 0..leaves {
+        distance[from] = 0.0;
+        stack.push((from, usize::MAX));
+        let mut seen = 0;
+        while let Some((at, came_from)) = stack.pop() {
+            for &(next, length) in &to[start[at]..start[at + 1]] {
+                if next != came_from {
+                    distance[next] = distance[at] + length;
+                    stack.push((next, at));
+                }
+            }
+            seen += 1;
+        }
+        assert_eq!(
+            seen, nodes,
+            "the edges must form one tree holding every Leaf"
+        );
+        for &d in &distance[from + 1..leaves] {
+            // Order-preserving bits of the f32, then the pair's position to sort back from.
+            let bits = (d as f32).to_bits();
+            let key = if bits >> 31 == 1 {
+                !bits
+            } else {
+                bits | 1 << 31
+            };
+            packed.push(u64::from(key) << 32 | packed.len() as u64);
+        }
+    }
+
+    packed.sort_unstable();
+    let mut ranks = vec![0f64; packed.len()];
+    let mut run = 0;
+    while run < packed.len() {
+        let key = packed[run] >> 32;
+        let mut end = run + 1;
+        while end < packed.len() && packed[end] >> 32 == key {
+            end += 1;
+        }
+        // Positions run+1 ..= end share the average of their 1-based ranks.
+        let average = (run + 1 + end) as f64 / 2.0;
+        for &entry in &packed[run..end] {
+            ranks[(entry & 0xFFFF_FFFF) as usize] = average;
+        }
+        run = end;
+    }
+    ranks
+}
+
+/// Spearman correlation of the leaf-to-leaf path lengths of two trees over all Leaf pairs of
+/// `ids`: the Pearson correlation of their [`cophenetic_ranks`]. It is NaN when either tree has
+/// all distances equal (no variance to correlate) or fewer than two Leaf pairs.
+pub fn cophenetic_spearman(a: &[Edge], b: &[Edge], ids: &[String]) -> f64 {
+    let (a, b) = (cophenetic_ranks(a, ids), cophenetic_ranks(b, ids));
+    let count = a.len() as f64;
+    let (mean_a, mean_b) = (a.iter().sum::<f64>() / count, b.iter().sum::<f64>() / count);
+    let (mut covariance, mut variance_a, mut variance_b) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(&b) {
+        let (x, y) = (x - mean_a, y - mean_b);
+        covariance += x * y;
+        variance_a += x * x;
+        variance_b += y * y;
+    }
+    covariance / (variance_a * variance_b).sqrt()
+}

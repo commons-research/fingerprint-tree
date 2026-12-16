@@ -41,8 +41,9 @@ use fingerprint_tree::{FingerprintTree, Options, build_tree};
 #[path = "../tests/support/metrics.rs"]
 mod metrics;
 
-use metrics::normalised_rf;
-use metrics::{BANDS, Topology, clades, leaf_index, recovery_by_band};
+use metrics::{
+    BANDS, Topology, clades, cophenetic_spearman, leaf_index, normalised_rf, recovery_by_band,
+};
 
 const BLOCK_SIZES: [usize; 6] = [2000, 1000, 500, 250, 100, 50];
 const SEEDS: std::ops::Range<u64> = 0..5;
@@ -84,6 +85,11 @@ const METRICS: &[Metric] = &[
         columns: &["mean"],
         measure: transfer_distance,
     },
+    Metric {
+        title: "Spearman correlation of leaf-to-leaf path lengths with the Exact tree",
+        columns: &["Spearman"],
+        measure: spearman,
+    },
 ];
 
 fn rf(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
@@ -124,6 +130,14 @@ fn transfer_distance(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> 
 
 fn count(n: usize) -> f64 {
     f64::from(u32::try_from(n).expect("counts fit u32"))
+}
+
+fn spearman(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
+    vec![cophenetic_spearman(
+        &tree.edges,
+        &reference.exact.edges,
+        &reference.kept,
+    )]
 }
 
 /// The values of every [`METRICS`] entry for one build: `[metric][column]`.
