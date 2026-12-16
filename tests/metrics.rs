@@ -5,7 +5,7 @@
 mod metrics;
 
 use fingerprint_tree::Edge;
-use metrics::{bipartitions, leaf_index, normalised_rf};
+use metrics::{bipartitions, cophenetic_spearman, leaf_index, normalised_rf};
 
 /// Edges from `parent>child` pairs; branch lengths do not matter to topology metrics.
 fn tree(pairs: &[&str]) -> Vec<Edge> {
@@ -106,4 +106,81 @@ fn a_degree_two_root_yields_one_bipartition_not_two() {
 fn eight_leaf_tree_has_the_hand_counted_bipartitions() {
     // Splits: AB, CD, EF, GH, EFGH (= ABCD); n3's side and its complement collapse.
     assert_eq!(count(&tree(EIGHT), "A B C D E F G H"), 5);
+}
+
+/// Edges from `parent>child:length` triples.
+fn weighted_tree(triples: &[&str]) -> Vec<Edge> {
+    triples
+        .iter()
+        .map(|triple| {
+            let (pair, length) = triple.split_once(':').unwrap();
+            let (parent, child) = pair.split_once('>').unwrap();
+            Edge {
+                child: child.to_owned(),
+                parent: parent.to_owned(),
+                branch_length: length.parse().unwrap(),
+            }
+        })
+        .collect()
+}
+
+fn spearman(a: &[Edge], b: &[Edge], names: &str) -> f64 {
+    cophenetic_spearman(a, b, &ids(names))
+}
+
+/// Pendant lengths A 1, B 2, C 4, D 8 on two cherries joined by a middle edge of length 1
+/// (split over a degree-2 root): the distances AB 3, AC 6, AD 10, BC 7, BD 11, CD 12.
+const AB_CD: &[&str] = &[
+    "r>n1:0.5", "r>n2:0.5", "n1>A:1", "n1>B:2", "n2>C:4", "n2>D:8",
+];
+
+#[test]
+fn identical_trees_have_correlation_one() {
+    let a = weighted_tree(AB_CD);
+    assert_eq!(spearman(&a, &a, "A B C D"), 1.0);
+    let eight = tree(EIGHT);
+    assert_eq!(spearman(&eight, &eight, "A B C D E F G H"), 1.0);
+}
+
+#[test]
+fn correlation_ignores_root_placement_and_depends_only_on_the_order_of_distances() {
+    let a = weighted_tree(AB_CD);
+    // The same tree rooted at the cherry node n1 instead of on the middle edge.
+    let rerooted = weighted_tree(&["n1>A:1", "n1>B:2", "n1>n2:1", "n2>C:4", "n2>D:8"]);
+    assert_eq!(spearman(&a, &rerooted, "A B C D"), 1.0);
+    // Different lengths, same order of the distances AB 6, AC 11, AD 19, BC 13, BD 21, CD 24
+    // (AB 3, AC 6, AD 10, BC 7, BD 11, CD 12 in `a`): ranks agree, so rho is 1.
+    let stretched = weighted_tree(&["m>n1:1", "m>A:2", "m>B:4", "n1>C:8", "n1>D:16"]);
+    assert_eq!(spearman(&a, &stretched, "A B C D"), 1.0);
+}
+
+#[test]
+fn a_swap_without_ties_gives_the_hand_computed_value() {
+    // Second tree pairs A with C and B with D, middle edge 1.5: AB 4.5, AC 5, AD 10.5, BC 7.5,
+    // BD 10, CD 13.5. In the pair order AB AC AD BC BD CD the first tree ranks
+    // 1 2 4 3 5 6 and the second 1 2 5 3 4 6: sum of squared rank differences 2, so
+    // rho = 1 - 6 * 2 / (6 * 35) = 33/35.
+    let first = weighted_tree(AB_CD);
+    let second = weighted_tree(&[
+        "r>n1:0.75",
+        "r>n2:0.75",
+        "n1>A:1",
+        "n1>C:4",
+        "n2>B:2",
+        "n2>D:8",
+    ]);
+    let rho = spearman(&first, &second, "A B C D");
+    assert!((rho - 33.0 / 35.0).abs() < 1e-12, "{rho}");
+}
+
+#[test]
+fn tied_distances_share_the_average_rank() {
+    // All lengths 1. First tree AB|CD: distances 2 4 4 4 4 2 (pairs AB AC AD BC BD CD), ranks
+    // 1.5 4.5 4.5 4.5 4.5 1.5. Second tree AC|BD: 4 2 4 4 2 4, ranks 4.5 1.5 4.5 4.5 1.5 4.5.
+    // Both rank means are 3.5, so the deviations are -2 1 1 1 1 -2 and 1 -2 1 1 -2 1: products
+    // sum to -6 over a variance sum of 12 each, rho = -1/2.
+    let first = tree(&["r>n1", "r>n2", "n1>A", "n1>B", "n2>C", "n2>D"]);
+    let second = tree(&["r>n1", "r>n2", "n1>A", "n1>C", "n2>B", "n2>D"]);
+    let rho = spearman(&first, &second, "A B C D");
+    assert_eq!(rho, -0.5);
 }
