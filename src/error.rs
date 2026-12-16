@@ -22,4 +22,7 @@ pub enum Error {
         expected: usize,
         found: usize,
     },
+    /// The block size is 0.
+    #[error("block size must be at least 1")]
+    InvalidBlockSize,
 }
