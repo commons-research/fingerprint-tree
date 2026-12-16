@@ -1,0 +1,32 @@
+# Fingerprint tree
+
+A tree over structures, built from the distances between their count fingerprints. Its branches express fingerprint similarity, not evolutionary descent.
+
+## Language
+
+**Fingerprint**:
+A vector of non-negative counts describing one structure; every fingerprint in one tree has the same length.
+_Avoid_: vector, profile
+
+**Structure**:
+One molecule, identified by its 2D connectivity; stereoisomers are the same structure.
+_Avoid_: compound, molecule (when the identity matters)
+
+**Leaf**:
+One **Structure** in a **Fingerprint tree**.
+_Avoid_: tip, OTU, taxon
+
+**Twins**:
+**Leaves** whose **Fingerprints** are identical; they share one parent and sit at distance zero from it.
+_Avoid_: duplicates
+
+**Zero fingerprint**:
+A **Fingerprint** whose counts are all zero; its distance to anything is undefined, so its **Structure** is left out of the tree and reported.
+
+**Distance**:
+One minus the count Tanimoto similarity of two **Fingerprints**.
+_Avoid_: dissimilarity, Soergel (in user-facing text)
+
+**Fingerprint tree**:
+A rooted tree whose **Leaves** are **Structures**, built by a distance-based method from **Distances**.
+_Avoid_: phylogeny, phylogenetic tree, dendrogram
