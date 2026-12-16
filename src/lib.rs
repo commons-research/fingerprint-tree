@@ -13,6 +13,8 @@
 mod distance;
 mod error;
 mod nj;
+mod partition;
+mod splice;
 mod tree;
 
 use std::collections::HashSet;
@@ -20,10 +22,42 @@ use std::collections::HashSet;
 pub use error::Error;
 
 /// Settings of [`build_tree`]. Later versions add fields, so construct it with
-/// [`Options::default`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// [`Options::default`] and the `with_*` methods.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Options {}
+pub struct Options {
+    /// Largest number of Fingerprints joined by one neighbour-joining run (default 2,000, at
+    /// least 1). Inputs of at most this size give exact neighbour joining; larger ones are
+    /// partitioned into blocks of at most this size.
+    pub block_size: usize,
+    /// Seed of all randomness in the partitioning (default 0).
+    pub seed: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            block_size: 2000,
+            seed: 0,
+        }
+    }
+}
+
+impl Options {
+    /// Sets [`Options::block_size`].
+    #[must_use]
+    pub fn with_block_size(mut self, block_size: usize) -> Self {
+        self.block_size = block_size;
+        self
+    }
+
+    /// Sets [`Options::seed`].
+    #[must_use]
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+}
 
 /// One branch of the tree.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,24 +82,29 @@ pub struct FingerprintTree {
 
 /// Builds the Fingerprint tree of `ids` and their `fingerprints`.
 ///
-/// Distances are computed between all pairs, so memory grows with the square of the number of
-/// Structures.
+/// Up to [`Options::block_size`] Structures are joined exactly, which needs all pairwise
+/// Distances. Beyond that the Fingerprints are partitioned into blocks (recursive Tanimoto
+/// k-means) that are joined separately and spliced together, so memory stays proportional to the
+/// number of Structures plus one block's Distances.
 ///
 /// # Errors
 ///
 /// [`Error::LengthMismatch`] when `ids` and `fingerprints` differ in length,
-/// [`Error::DuplicateId`] for a repeated id, [`Error::EmptyFingerprint`] and
+/// [`Error::InvalidBlockSize`] for a block size of 0, [`Error::DuplicateId`] for a repeated id, [`Error::EmptyFingerprint`] and
 /// [`Error::RaggedFingerprint`] when Fingerprints are empty or differ in length, and
 /// [`Error::ZeroFingerprint`] for an all-zero Fingerprint.
 pub fn build_tree<I, F>(
     ids: &[I],
     fingerprints: &[F],
-    _options: &Options,
+    options: &Options,
 ) -> Result<FingerprintTree, Error>
 where
     I: AsRef<str>,
     F: AsRef<[u32]> + Sync,
 {
+    if options.block_size == 0 {
+        return Err(Error::InvalidBlockSize);
+    }
     if ids.len() != fingerprints.len() {
         return Err(Error::LengthMismatch {
             ids: ids.len(),
@@ -97,8 +136,13 @@ where
     }
 
     let names: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
-    let matrix = distance::distance_matrix(fingerprints);
-    let unrooted = nj::neighbour_joining(matrix, names.len());
+    let unrooted = if names.len() <= options.block_size {
+        let matrix = distance::distance_matrix(fingerprints);
+        nj::neighbour_joining(matrix, names.len())
+    } else {
+        let top = partition::partition(fingerprints, options.block_size, options.seed);
+        splice::partitioned_tree(fingerprints, &top)
+    };
     Ok(FingerprintTree {
         edges: tree::rooted_edges(&unrooted, &names),
         dropped: Vec::new(),

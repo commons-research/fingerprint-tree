@@ -20,6 +20,13 @@ struct Args {
     /// Name of the id column; the first column by default. Every other column is a count.
     #[arg(long)]
     id_column: Option<String>,
+    /// Largest number of Fingerprints joined by one neighbour-joining run; inputs up to this
+    /// size give exact neighbour joining.
+    #[arg(long, default_value_t = Options::default().block_size)]
+    block_size: usize,
+    /// Seed of the partitioning.
+    #[arg(long, default_value_t = Options::default().seed)]
+    seed: u64,
 }
 
 struct Table {
@@ -83,7 +90,10 @@ fn main() -> Result<()> {
         .with_context(|| format!("cannot read {}", args.input.display()))?;
     let table = parse_table(&text, args.id_column.as_deref())
         .with_context(|| format!("invalid input {}", args.input.display()))?;
-    let tree = build_tree(&table.ids, &table.fingerprints, &Options::default())?;
+    let options = Options::default()
+        .with_block_size(args.block_size)
+        .with_seed(args.seed);
+    let tree = build_tree(&table.ids, &table.fingerprints, &options)?;
 
     let mut out = BufWriter::new(
         File::create(&args.output)

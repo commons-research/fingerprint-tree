@@ -115,3 +115,37 @@ fn bad_input_fails_with_a_message_and_writes_nothing() {
         assert_eq!(files(&dir), ["in.tsv"], "{name}");
     }
 }
+
+#[test]
+fn block_size_and_seed_flags_build_a_partitioned_tree() {
+    let dir = scratch_dir("blocks");
+    let mut input = String::from("id\tx\ty\tz\n");
+    for i in 0..12u32 {
+        input.push_str(&format!("s{i}\t{}\t{}\t{}\n", i + 1, (i * 7) % 5, i % 3));
+    }
+    fs::write(dir.join("in.tsv"), input).unwrap();
+    let out = fingerprint_tree(
+        &dir,
+        &[
+            "--block-size",
+            "4",
+            "--seed",
+            "3",
+            "-o",
+            "edges.tsv",
+            "in.tsv",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let edges = fs::read_to_string(dir.join("edges.tsv")).unwrap();
+    for i in 0..12 {
+        assert!(
+            edges.lines().any(|l| l.starts_with(&format!("s{i}\t"))),
+            "s{i}"
+        );
+    }
+}
