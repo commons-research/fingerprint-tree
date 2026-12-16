@@ -36,6 +36,11 @@ impl Twins {
         self.groups.iter().map(|group| group[0]).collect()
     }
 
+    /// The Structures of group `group`, in input order.
+    pub(crate) fn members(&self, group: usize) -> &[usize] {
+        &self.groups[group]
+    }
+
     /// Expands `tree`, whose Leaf `g` is group `g`, to a tree whose Leaf `s` is Structure `s`.
     ///
     /// Internal nodes keep their relative order and come after the Leaves; the parents of Twins

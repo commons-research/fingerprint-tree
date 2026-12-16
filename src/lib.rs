@@ -13,6 +13,9 @@
 //! joining, so it sees distinct Fingerprints only, and expanded afterwards: Twins hang as the only
 //! children of one shared parent, which sits where the merged Leaf sat, on edges of length ε.
 //!
+//! [`FingerprintTree::blocks`] lists the Structure ids of each Block of the partition behind the
+//! tree.
+//!
 //! Internal nodes are named `n<k>` and never collide with an id. With a fixed input the output is
 //! the same on every run and for every rayon thread count; set the thread count by running
 //! [`build_tree`] inside a rayon thread pool.
@@ -85,6 +88,11 @@ pub struct Edge {
 pub struct FingerprintTree {
     /// Branches in preorder from the root; empty for fewer than two Leaves.
     pub edges: Vec<Edge>,
+    /// Structure ids of each Block, in Block order, fixed for a given seed. A Block lists the
+    /// Twins of its Fingerprints and leaves out Structures with a Zero fingerprint. An input of at most
+    /// [`Options::block_size`] distinct Fingerprints is one Block holding every kept Structure;
+    /// no kept Structure gives no Block.
+    pub blocks: Vec<Vec<String>>,
     /// Ids of Structures with a Zero fingerprint, left out of the tree, in input order.
     pub dropped: Vec<String>,
 }
@@ -153,13 +161,27 @@ where
         .into_iter()
         .map(|s| kept_fingerprints[s])
         .collect();
-    let joined = if distinct.len() <= options.block_size {
+    // Each Block as the indices of its distinct Fingerprints, in Block order.
+    let (joined, block_groups): (_, Vec<Vec<usize>>) = if distinct.len() <= options.block_size {
         let matrix = distance::distance_matrix(&distinct);
-        nj::neighbour_joining(matrix, distinct.len())
+        let joined = nj::neighbour_joining(matrix, distinct.len());
+        (joined, vec![(0..distinct.len()).collect()])
     } else {
         let top = partition::partition(&distinct, options.block_size, options.seed);
-        splice::partitioned_tree(&distinct, &top)
+        let block_groups = top.blocks().into_iter().map(<[usize]>::to_vec).collect();
+        (splice::partitioned_tree(&distinct, &top), block_groups)
     };
+    let blocks: Vec<Vec<String>> = block_groups
+        .iter()
+        .filter(|group| !group.is_empty())
+        .map(|group| {
+            group
+                .iter()
+                .flat_map(|&g| twins.members(g))
+                .map(|&s| names[s].to_owned())
+                .collect()
+        })
+        .collect();
     let unrooted = twins.expand(&joined);
     let mut edges = tree::rooted_edges(&unrooted, &names, &seen);
     // Twin edges are 0 until here, so rooting is not shifted by ε.
@@ -171,6 +193,7 @@ where
     }
     Ok(FingerprintTree {
         edges,
+        blocks,
         dropped: dropped
             .into_iter()
             .map(|s| ids[s].as_ref().to_owned())

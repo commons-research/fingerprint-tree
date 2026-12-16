@@ -12,4 +12,4 @@ A Fingerprint tree must be built for 1e5 to 1e6 structures in sub-quadratic memo
 
 ## Consequences
 
-Joins between blocks are approximate; only the topology inside a block is exact NJ. With B at least the number of distinct fingerprints, the result equals exact NJ.
+Joins between blocks are approximate. Each block is joined exactly on its own fingerprints, but NJ's choices depend on every fingerprint in the matrix, so even a block's internal topology can differ from exact NJ on all fingerprints. With B at least the number of distinct fingerprints, the result equals exact NJ.

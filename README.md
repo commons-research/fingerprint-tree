@@ -37,7 +37,116 @@ With fewer than two distinct Fingerprints there is no Distance to halve; ε is t
 cargo test --release --test quality -- --ignored --nocapture
 ```
 
-Measured (seed 0, release, 8 cores, load average ≈ 10 on the shared machine): normalised RF **0.5411**, wall 36 s for both builds, peak RSS 252 MB. The test asserts an upper bound of 0.60. About half of the non-trivial bipartitions differ between the partitioned and the exact tree on this sample; RF counts every differing split equally, however small the clade. How much biological signal survives is scored by the `pathway_purity` example.
+The test asserts an upper bound of 0.60 on the default block size (B = 2,000). The tree fidelity report below breaks that single number down.
+
+### Tree fidelity: partitioned trees versus the Exact tree
+
+Reproduce (release mode; a few minutes on 8 threads, mostly the Exact tree of 5,000 Fingerprints (33 s) and its 3 permuted rebuilds for the floor (about 30 s each), which are built once and compared with every Block size and seed):
+
+```sh
+cargo run --release --example tree_fidelity > fidelity-report.md
+```
+
+Settings of the run below: release build, 8 threads, load average 10.11 9.21 11.03 on a shared machine, the committed 5,000-Structure sample, Block sizes 2000, 1000, 500, 250, 100 and 50, seeds 0–4, and 3 permutations of the input order for the floor. Sweep cells are mean (min–max over seeds); floor cells are the mean and the worst of the 3 permutations (the largest value of a distance, the smallest of a similarity or recovery share). A partitioned build takes 2.6–3.1 s at B = 2,000 and 0.8–1.4 s at the smaller Block sizes; the timings are on standard error and do not depend on the metrics.
+
+**The floor.** The floor row rebuilds the Exact tree from permuted input orders and compares it with itself; it measures how much a metric moves from tie-breaking among equal Distances alone. Here it is exactly 0 for every distance and 1 for every similarity (RF 0, clade recovery 1, Spearman 1), so tie-breaking does not explain the gap between the partitioned and Exact trees: the gap is partitioning.
+
+Blocks are much smaller than B: the partition gave 4 Blocks at B = 2,000 (about 1,250 Leaves each), 8–9 at B = 1,000 (about 590), 16–18 at B = 500 (about 300), 32–35 at B = 250 (about 150), 82–91 at B = 100 (about 58) and 160–175 at B = 50 (about 30).
+
+#### Normalised RF distance to the Exact tree
+
+| Block size | RF |
+|---:|---|
+| 2000 | 0.5438 (0.5371–0.5501) |
+| 1000 | 0.6058 (0.6015–0.6080) |
+| 500 | 0.6426 (0.6333–0.6566) |
+| 250 | 0.6688 (0.6654–0.6742) |
+| 100 | 0.7025 (0.7011–0.7052) |
+| 50 | 0.7230 (0.7176–0.7299) |
+| floor (3 permutations) | 0.0000 (worst 0.0000) |
+
+#### Clade recovery: share of the Exact tree's non-trivial clades found exactly, by clade size (Leaves)
+
+| Block size | 2-9 | 10-99 | 100-999 | >=1000 | all |
+|---:|---|---|---|---|---|
+| 2000 | 0.5716 (0.5649–0.5785) | 0.0776 (0.0713–0.0849) | 0.0050 (0.0000–0.0063) | 0.0000 (0.0000–0.0000) | 0.4562 (0.4499–0.4629) |
+| 1000 | 0.5000 (0.4957–0.5085) | 0.0432 (0.0314–0.0514) | 0.0000 (0.0000–0.0000) | 0.0000 (0.0000–0.0000) | 0.3942 (0.3920–0.3985) |
+| 500 | 0.4578 (0.4408–0.4689) | 0.0212 (0.0168–0.0273) | 0.0000 (0.0000–0.0000) | 0.0000 (0.0000–0.0000) | 0.3574 (0.3434–0.3667) |
+| 250 | 0.4249 (0.4189–0.4294) | 0.0172 (0.0126–0.0220) | 0.0000 (0.0000–0.0000) | 0.0000 (0.0000–0.0000) | 0.3312 (0.3258–0.3346) |
+| 100 | 0.3825 (0.3789–0.3849) | 0.0119 (0.0094–0.0147) | 0.0000 (0.0000–0.0000) | 0.0000 (0.0000–0.0000) | 0.2975 (0.2948–0.2989) |
+| 50 | 0.3570 (0.3492–0.3627) | 0.0080 (0.0031–0.0157) | 0.0000 (0.0000–0.0000) | 0.0000 (0.0000–0.0000) | 0.2770 (0.2701–0.2824) |
+| floor (3 permutations) | 1.0000 (worst 1.0000) | 1.0000 (worst 1.0000) | 1.0000 (worst 1.0000) | 1.0000 (worst 1.0000) | 1.0000 (worst 1.0000) |
+
+#### Transfer distance: Leaves to move to recover an Exact-tree clade, mean over clades
+
+| Block size | mean |
+|---:|---|
+| 2000 | 11.7521 (11.4694–12.0112) |
+| 1000 | 12.2807 (12.0647–12.4937) |
+| 500 | 11.8358 (11.0538–12.6132) |
+| 250 | 11.3006 (10.8695–11.5642) |
+| 100 | 11.3462 (10.5561–11.8960) |
+| 50 | 11.0623 (10.3442–11.7658) |
+| floor (3 permutations) | 0.0000 (worst 0.0000) |
+
+#### Spearman correlation of leaf-to-leaf path lengths with the Exact tree
+
+| Block size | Spearman |
+|---:|---|
+| 2000 | 0.5435 (0.5031–0.5944) |
+| 1000 | 0.5402 (0.5154–0.5700) |
+| 500 | 0.5922 (0.5495–0.6584) |
+| 250 | 0.6260 (0.5684–0.6997) |
+| 100 | 0.6348 (0.5263–0.6872) |
+| 50 | 0.6517 (0.5871–0.7620) |
+| floor (3 permutations) | 1.0000 (worst 1.0000) |
+
+#### Partition quality: Leaves to move for a Block to become an Exact-tree clade, mean over Blocks weighted by Block size
+
+| Block size | mean |
+|---:|---|
+| 2000 | 761.1186 (712.2296–793.4166) |
+| 1000 | 510.7349 (450.0766–542.1930) |
+| 500 | 233.2120 (205.8462–255.2488) |
+| 250 | 120.3385 (112.8300–126.8372) |
+| 100 | 46.1962 (44.1078–48.7850) |
+| 50 | 23.7431 (22.8986–24.2756) |
+| floor (3 permutations) | 0.0000 (worst 0.0000) |
+
+#### Within-Block fidelity: both trees restricted to one Block's Leaves, mean over Blocks of 4 or more Leaves weighted by Block size
+
+| Block size | RF | transfer distance |
+|---:|---|---|
+| 2000 | 0.5141 (0.5092–0.5202) | 7.2392 (7.1939–7.2718) |
+| 1000 | 0.5652 (0.5619–0.5700) | 6.4363 (6.0218–6.6728) |
+| 500 | 0.5848 (0.5766–0.6023) | 4.7214 (4.4949–4.9358) |
+| 250 | 0.5992 (0.5978–0.6012) | 3.8075 (3.6611–3.9560) |
+| 100 | 0.6055 (0.5988–0.6079) | 2.4012 (2.3161–2.4721) |
+| 50 | 0.5872 (0.5830–0.5899) | 1.5887 (1.5591–1.6010) |
+| floor (3 permutations) | 0.0000 (worst 0.0000) | 0.0000 (worst 0.0000) |
+
+#### Between-Block fidelity: the Exact-tree clades that span more than one Block (n/a without such clades)
+
+| Block size | clade recovery | transfer distance |
+|---:|---|---|
+| 2000 | 0.0000 (0.0000–0.0000) | 50.5062 (47.6368–52.8396) |
+| 1000 | 0.0000 (0.0000–0.0000) | 43.7636 (40.6247–45.4586) |
+| 500 | 0.0000 (0.0000–0.0000) | 33.4964 (31.4026–37.0502) |
+| 250 | 0.0000 (0.0000–0.0000) | 27.5091 (26.6742–28.6259) |
+| 100 | 0.0000 (0.0000–0.0000) | 23.9025 (22.4943–24.7341) |
+| 50 | 0.0000 (0.0000–0.0000) | 20.8431 (19.7014–22.0731) |
+| floor (3 permutations) | n/a | n/a |
+
+(Within-Block columns are means over Blocks of 4 or more Leaves, weighted by Block size, with both trees restricted to one Block's Leaves. Partition quality is the mean number of Leaves to move for a Block to become a clade of the Exact tree, weighted by Block size. Between-Block columns score only the Exact-tree clades that span more than one Block.)
+
+**What it shows.** These numbers are the baseline for any change to the partitioning; compare a new partitioning against them at the same sample, seeds and Block sizes.
+
+- **Partition quality** is poor and scales with the Block size: at B = 2,000 (Blocks of about 1,250 Leaves) a Block needs about 760 Leaves moved, over half its size, to become an Exact-tree clade; at B = 50 (Blocks of about 30 Leaves) about 24, most of the Block. Blocks are not clades of the Exact tree at any size, so the cut is the main source of loss.
+- **Between Blocks**, no Exact-tree clade that spans Blocks is recovered at any Block size. Exact recovery is therefore uninformative there; the transfer distance is the number to watch (about 51 Leaves at B = 2,000, falling to about 21 at B = 50).
+- **Within Blocks**, the subtrees still differ from the Exact tree: RF is 0.51–0.61 with about 1.6–7.2 Leaves to move per clade. Smaller Blocks lower the transfer distance but not the RF.
+- Across Block sizes, RF rises and exact clade recovery falls as B shrinks, while the mean transfer distance over all clades stays near 11–12 Leaves and Spearman correlation of path lengths improves slightly (0.54 to 0.65). Exact recovery is high only for small clades (57% of clades of 2-9 Leaves at B = 2,000) and almost zero from 10 Leaves up.
+
+Whether the biological signal survives is scored separately by the `pathway_purity` example.
 
 ### Speed: full LOTUS
 
