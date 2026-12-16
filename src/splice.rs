@@ -36,6 +36,7 @@ pub(crate) fn partitioned_tree<F: AsRef<[u32]> + Sync>(
         leaves: fingerprints.len(),
         nodes: builder.next_node,
         edges: builder.edges,
+        twin_edges: 0..0,
     }
 }
 

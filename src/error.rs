@@ -22,9 +22,6 @@ pub enum Error {
         expected: usize,
         found: usize,
     },
-    /// A Fingerprint is all zeros, so its Distance to anything is undefined.
-    #[error("fingerprint of `{0}` is a zero fingerprint")]
-    ZeroFingerprint(String),
     /// The block size is 0.
     #[error("block size must be at least 1")]
     InvalidBlockSize,

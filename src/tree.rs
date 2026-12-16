@@ -1,6 +1,7 @@
 //! Unrooted trees, midpoint rooting and naming of the output edges.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use crate::Edge;
 
@@ -10,6 +11,10 @@ pub(crate) struct Unrooted {
     pub nodes: usize,
     /// `(a, b, length)`, every length non-negative.
     pub edges: Vec<(usize, usize, f64)>,
+    /// Indices into `edges` of the edges joining Twins to their shared parent. Rooting never
+    /// changes these indices: the edge that receives the root is never a twin edge, and the
+    /// edge it adds goes last.
+    pub twin_edges: Range<usize>,
 }
 
 /// Where the root goes: on an existing internal node, or inside an edge.
@@ -85,9 +90,10 @@ fn midpoint(tree: &Unrooted, adj: &Adjacency) -> RootPlace {
         if node >= tree.leaves {
             return RootPlace::Node(node);
         }
-        // A leaf is never the root: the root goes on its edge, at the leaf end.
+        // A leaf is never the root. Only a tree of Twins of one Fingerprint has a Leaf at the
+        // midpoint (its longest path has length 0); its root is the parent of all the Twins.
         let (neighbour, _) = adj[node][0];
-        return edge_place(tree, node, neighbour, 0.0);
+        return RootPlace::Node(neighbour);
     }
     let prev = path[k - 1];
     edge_place(tree, prev, node, half - dist[prev])
@@ -125,6 +131,10 @@ pub(crate) fn rooted_edges(tree: &Unrooted, leaf_names: &[&str]) -> Vec<Edge> {
     let root = match midpoint(tree, &adj) {
         RootPlace::Node(node) => node,
         RootPlace::Edge(index, offset) => {
+            debug_assert!(
+                !tree.twin_edges.contains(&index),
+                "the root never splits the polytomy of Twins"
+            );
             let (a, b, length) = edges[index];
             let root = nodes;
             nodes += 1;

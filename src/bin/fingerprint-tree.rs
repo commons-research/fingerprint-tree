@@ -27,6 +27,10 @@ struct Args {
     /// Seed of the partitioning.
     #[arg(long, default_value_t = Options::default().seed)]
     seed: u64,
+    /// Where to list Structures left out for having a Zero fingerprint (header `id`); defaults to
+    /// `<output stem>.dropped.tsv` next to the edge table.
+    #[arg(long)]
+    dropped: Option<PathBuf>,
 }
 
 struct Table {
@@ -94,6 +98,19 @@ fn main() -> Result<()> {
         .with_block_size(args.block_size)
         .with_seed(args.seed);
     let tree = build_tree(&table.ids, &table.fingerprints, &options)?;
+
+    let dropped_path = args
+        .dropped
+        .unwrap_or_else(|| args.output.with_extension("dropped.tsv"));
+    let mut dropped = BufWriter::new(
+        File::create(&dropped_path)
+            .with_context(|| format!("cannot create {}", dropped_path.display()))?,
+    );
+    writeln!(dropped, "id")?;
+    for id in &tree.dropped {
+        writeln!(dropped, "{id}")?;
+    }
+    dropped.flush()?;
 
     let mut out = BufWriter::new(
         File::create(&args.output)
