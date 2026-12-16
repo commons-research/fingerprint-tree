@@ -476,3 +476,112 @@ fn every_branch_length_is_positive_for_degenerate_inputs() {
         }
     }
 }
+
+fn partitioned(
+    ids: &[String],
+    fingerprints: &[Vec<u32>],
+    block_size: usize,
+    seed: u64,
+) -> Vec<Edge> {
+    let options = Options::default()
+        .with_block_size(block_size)
+        .with_seed(seed);
+    build_tree(ids, fingerprints, &options).unwrap().edges
+}
+
+#[test]
+fn a_block_size_covering_every_fingerprint_gives_exact_neighbour_joining() {
+    let (ids, fingerprints) = scattered(30, 6);
+    let exact = build_tree(&ids, &fingerprints, &Options::default())
+        .unwrap()
+        .edges;
+    assert_eq!(partitioned(&ids, &fingerprints, 30, 7), exact);
+    assert_eq!(partitioned(&ids, &fingerprints, 1000, 99), exact);
+}
+
+#[test]
+fn small_blocks_still_give_a_valid_tree() {
+    for (n, block_size) in [(20, 3), (35, 4), (50, 5), (50, 1)] {
+        let (ids, fingerprints) = scattered(n, 8);
+        let edges = partitioned(&ids, &fingerprints, block_size, 1);
+
+        let leaves: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut children = HashSet::new();
+        for edge in &edges {
+            assert!(
+                edge.branch_length.is_finite() && edge.branch_length >= 0.0,
+                "{edge:?}"
+            );
+            assert!(children.insert(edge.child.as_str()), "{edge:?} repeats");
+        }
+        for leaf in &leaves {
+            assert!(children.contains(leaf), "leaf {leaf} missing");
+        }
+        let parents: HashSet<&str> = edges.iter().map(|e| e.parent.as_str()).collect();
+        let roots: Vec<&&str> = parents.iter().filter(|p| !children.contains(**p)).collect();
+        assert_eq!(roots.len(), 1, "n={n} B={block_size}: roots {roots:?}");
+        for leaf in &leaves {
+            assert!(!parents.contains(leaf), "leaf {leaf} has children");
+        }
+        // A tree on n leaves, all internal nodes reachable from the root.
+        let internal = children.len() - leaves.len();
+        assert_eq!(edges.len(), n + internal);
+        let parent_of: HashMap<&str, &str> = edges
+            .iter()
+            .map(|e| (e.child.as_str(), e.parent.as_str()))
+            .collect();
+        for leaf in &leaves {
+            let mut node = *leaf;
+            let mut steps = 0;
+            while let Some(&up) = parent_of.get(node) {
+                node = up;
+                steps += 1;
+                assert!(steps <= edges.len(), "cycle above {leaf}");
+            }
+            assert_eq!(node, *roots[0]);
+        }
+    }
+}
+
+#[test]
+fn partitioning_is_reproducible_for_a_seed() {
+    let (ids, fingerprints) = scattered(60, 8);
+    let first = partitioned(&ids, &fingerprints, 5, 42);
+    assert_eq!(partitioned(&ids, &fingerprints, 5, 42), first);
+}
+
+#[test]
+fn identical_fingerprints_beyond_a_block_still_split_into_blocks() {
+    let ids: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
+    let fingerprints = vec![vec![1u32, 2]; 12];
+    let edges = partitioned(&ids, &fingerprints, 3, 0);
+    let children: HashSet<&str> = edges.iter().map(|e| e.child.as_str()).collect();
+    assert!(ids.iter().all(|id| children.contains(id.as_str())));
+}
+
+#[test]
+fn a_zero_block_size_is_an_error() {
+    let (ids, fingerprints) = scattered(5, 3);
+    let options = Options::default().with_block_size(0);
+    assert_eq!(
+        build_tree(&ids, &fingerprints, &options),
+        Err(Error::InvalidBlockSize)
+    );
+}
+
+#[test]
+fn partitioned_trees_with_twins_have_only_positive_branch_lengths() {
+    let (mut ids, mut fingerprints) = scattered(150, 4);
+    for source in [2usize, 40, 90] {
+        ids.push(format!("twin{source}"));
+        fingerprints.push(fingerprints[source].clone());
+    }
+    let options = Options::default().with_block_size(20);
+    let tree = build_tree(&ids, &fingerprints, &options).unwrap();
+    for id in &ids {
+        assert!(tree.edges.iter().any(|e| &e.child == id), "{id} is missing");
+    }
+    for edge in &tree.edges {
+        assert!(edge.branch_length > 0.0, "{edge:?}");
+    }
+}

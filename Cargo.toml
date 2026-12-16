@@ -17,3 +17,7 @@ cli = ["dep:anyhow", "dep:clap"]
 name = "fingerprint-tree"
 path = "src/bin/fingerprint-tree.rs"
 required-features = ["cli"]
+
+[dev-dependencies]
+anyhow = "1"
+csv = "1.4.0"
