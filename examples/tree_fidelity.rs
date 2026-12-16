@@ -42,6 +42,7 @@ use fingerprint_tree::{FingerprintTree, Options, build_tree};
 mod metrics;
 
 use metrics::normalised_rf;
+use metrics::{BANDS, Topology, clades, leaf_index, recovery_by_band};
 
 const BLOCK_SIZES: [usize; 6] = [2000, 1000, 500, 250, 100, 50];
 const SEEDS: std::ops::Range<u64> = 0..5;
@@ -67,11 +68,23 @@ struct Metric {
 }
 
 /// The tables of the report, in print order.
-const METRICS: &[Metric] = &[Metric {
-    title: "Normalised RF distance to the Exact tree",
-    columns: &["RF"],
-    measure: rf,
-}];
+const METRICS: &[Metric] = &[
+    Metric {
+        title: "Normalised RF distance to the Exact tree",
+        columns: &["RF"],
+        measure: rf,
+    },
+    Metric {
+        title: "Clade recovery: share of the Exact tree's non-trivial clades found exactly, by clade size (Leaves)",
+        columns: &["2–9", "10–99", "100–999", "≥1000", "all"],
+        measure: clade_recovery,
+    },
+    Metric {
+        title: "Transfer distance: Leaves to move to recover an Exact-tree clade, mean over clades",
+        columns: &["mean"],
+        measure: transfer_distance,
+    },
+];
 
 fn rf(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
     vec![normalised_rf(
@@ -79,6 +92,38 @@ fn rf(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
         &reference.exact.edges,
         &reference.kept,
     )]
+}
+
+/// The Exact tree's non-trivial clades and the transfer distance of each to `tree`.
+fn clade_distances(reference: &Reference, tree: &FingerprintTree) -> (Vec<Vec<u64>>, Vec<usize>) {
+    let index = leaf_index(&reference.kept);
+    let exact = clades(&reference.exact.edges, &index);
+    let distances = Topology::new(&tree.edges, &index).transfer_distances(&exact);
+    (exact, distances)
+}
+
+/// Recovery per band of [`BANDS`], then over all clades; `NaN` (shown as `n/a`) where the Exact
+/// tree has no clade of that size, for example no 1000-Leaf clade in a 1,000-row run.
+fn clade_recovery(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
+    let (exact, distances) = clade_distances(reference, tree);
+    let mut values: Vec<f64> = recovery_by_band(&exact, &distances)
+        .into_iter()
+        .map(|share| share.unwrap_or(f64::NAN))
+        .collect();
+    debug_assert_eq!(values.len(), BANDS.len());
+    let found = distances.iter().filter(|&&d| d == 0).count();
+    values.push(count(found) / count(exact.len()));
+    values
+}
+
+fn transfer_distance(reference: &Reference, tree: &FingerprintTree) -> Vec<f64> {
+    let (_, distances) = clade_distances(reference, tree);
+    let distances: Vec<f64> = distances.into_iter().map(count).collect();
+    vec![mean(&distances)]
+}
+
+fn count(n: usize) -> f64 {
+    f64::from(u32::try_from(n).expect("counts fit u32"))
 }
 
 /// The values of every [`METRICS`] entry for one build: `[metric][column]`.
@@ -210,6 +255,9 @@ fn mean(values: &[f64]) -> f64 {
 }
 
 fn cell(values: &[f64], spread: Spread) -> String {
+    if values.iter().any(|v| v.is_nan()) {
+        return "n/a".to_owned();
+    }
     let low = values.iter().copied().fold(f64::INFINITY, f64::min);
     let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mean = mean(values);
