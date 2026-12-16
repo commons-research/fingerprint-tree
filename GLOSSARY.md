@@ -30,3 +30,17 @@ _Avoid_: dissimilarity, Soergel (in user-facing text)
 **Fingerprint tree**:
 A rooted tree whose **Leaves** are **Structures**, built by a distance-based method from **Distances**.
 _Avoid_: phylogeny, phylogenetic tree, dendrogram
+
+**Block**:
+A group of at most B distinct **Fingerprints** that is joined on its own when the input holds more than B.
+_Avoid_: chunk, bucket
+
+**Exact tree**:
+The **Fingerprint tree** built by one neighbour joining over all distinct **Fingerprints**, with no **Blocks**; the reference that **Tree fidelity** is measured against.
+
+**Partition quality**:
+How well the **Blocks** follow the clades of the **Exact tree**; a property of the grouping alone.
+
+**Tree fidelity**:
+How close a **Fingerprint tree** built from **Blocks** is to the **Exact tree**.
+_Avoid_: accuracy (unqualified)
