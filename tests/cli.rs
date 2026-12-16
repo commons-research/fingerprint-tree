@@ -80,13 +80,13 @@ fn zero_fingerprint_structures_go_to_the_dropped_file_next_to_the_output_by_defa
         fs::read_to_string(dir.join("tree.v1.dropped.tsv")).unwrap(),
         "id\nz1\nz2\n"
     );
-    // Twins a and a2 share the parent n1; the dropped structures are not in the tree.
+    // Twins a and a2 share the parent n1, on ε = 1/2 edges (d(a,b) = 1); the dropped structures are not in the tree.
     assert_eq!(
         fs::read_to_string(dir.join("tree.v1.tsv")).unwrap(),
         "child\tparent\tbranch_length\n\
          n1\tn0\t0.5\n\
-         a\tn1\t0\n\
-         a2\tn1\t0\n\
+         a\tn1\t0.5\n\
+         a2\tn1\t0.5\n\
          b\tn0\t0.5\n"
     );
     assert_eq!(

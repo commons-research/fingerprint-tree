@@ -4,18 +4,21 @@
 //! tree whose Leaves are the Structures. Branch lengths come from canonical neighbour joining on
 //! Tanimoto Distances (`1 − Σmin / Σmax`); the tree is rooted at the midpoint of its longest
 //! leaf-to-leaf path. Negative neighbour-joining lengths become 0, the deficit going to the
-//! sibling edge.
+//! sibling edge. iTOL rejects zero-length branches, so every length left at or below 0, twin edges
+//! included, becomes ε: half the smallest positive Distance among the distinct Fingerprints (1/2
+//! when there are fewer than two). Positive lengths are untouched.
 //!
 //! Structures with a Zero fingerprint are left out of the tree and listed in
 //! [`FingerprintTree::dropped`]. Twins (identical Fingerprints) are merged before neighbour
 //! joining, so it sees distinct Fingerprints only, and expanded afterwards: Twins hang as the only
-//! children of one shared parent, which sits where the merged Leaf sat, at branch length 0.
+//! children of one shared parent, which sits where the merged Leaf sat, on edges of length ε.
 //!
 //! Internal nodes are named `n<k>` and never collide with an id. With a fixed input the output is
 //! the same on every run and for every rayon thread count; set the thread count by running
 //! [`build_tree`] inside a rayon thread pool.
 
 mod distance;
+mod epsilon;
 mod error;
 mod nj;
 mod partition;
@@ -158,8 +161,16 @@ where
         splice::partitioned_tree(&distinct, &top)
     };
     let unrooted = twins.expand(&joined);
+    let mut edges = tree::rooted_edges(&unrooted, &names);
+    // Twin edges are 0 until here, so rooting is not shifted by ε.
+    if edges.iter().any(|edge| edge.branch_length <= 0.0) {
+        let epsilon = epsilon::epsilon(&distinct);
+        for edge in edges.iter_mut().filter(|edge| edge.branch_length <= 0.0) {
+            edge.branch_length = epsilon;
+        }
+    }
     Ok(FingerprintTree {
-        edges: tree::rooted_edges(&unrooted, &names),
+        edges,
         dropped: dropped
             .into_iter()
             .map(|s| ids[s].as_ref().to_owned())
