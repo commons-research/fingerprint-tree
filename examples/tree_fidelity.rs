@@ -30,16 +30,11 @@
 //! pasted into the README; the settings carry the machine state (threads, load average), and
 //! timings go to standard error.
 //!
-//! # Adding a metric
+//! # Reading the tables
 //!
-//! A metric is one entry of [`METRICS`]: a title, its columns (a name and whether higher or lower
-//! is better, which decides the floor's worst case) and a `measure` function that turns one build
-//! into one value per column. Each build, partitioned or floor, is a whole [`FingerprintTree`]
-//! (`edges`, `blocks`, `dropped`) with what metrics share ([`Build`]), measured against the
-//! [`Reference`]: the Exact tree and everything derived from it alone, computed once (add fields
-//! there if a metric needs more). The generic [`render`] prints every entry of [`METRICS`] with
-//! its floor row, so a new metric is one `measure` function plus one entry; reuse the functions
-//! of `tests/support/metrics.rs` rather than computing anything here.
+//! Every table has one row per block size and a floor row. Each metric lists whether higher or
+//! lower is better, which decides which build is the floor's worst. Cells that a build does not
+//! define (no clade of that size, no clade spanning Blocks) print `n/a`.
 
 use std::{collections::HashSet, env, fs, process::Command, time::Instant};
 
@@ -161,10 +156,10 @@ const METRICS: &[Metric] = &[
     Metric {
         title: "Clade recovery: share of the Exact tree's non-trivial clades found exactly, by clade size (Leaves)",
         columns: &[
-            higher("2–9"),
-            higher("10–99"),
-            higher("100–999"),
-            higher("≥1000"),
+            higher("2-9"),
+            higher("10-99"),
+            higher("100-999"),
+            higher(">=1000"),
             higher("all"),
         ],
         measure: clade_recovery,
@@ -216,19 +211,20 @@ fn clade_recovery(reference: &Reference, build: &Build) -> Vec<f64> {
 /// The share of distances that are 0; `NaN` for none.
 fn share_recovered(distances: &[usize]) -> f64 {
     let found = distances.iter().filter(|&&d| d == 0).count();
-    count(found) / count(distances.len())
+    leaves_as_f64(found) / leaves_as_f64(distances.len())
 }
 
 /// The mean of distances; `NaN` for none.
 fn mean_distance(distances: &[usize]) -> f64 {
-    count(distances.iter().sum()) / count(distances.len())
+    leaves_as_f64(distances.iter().sum()) / leaves_as_f64(distances.len())
 }
 
 fn transfer_distance(_: &Reference, build: &Build) -> Vec<f64> {
     vec![mean_distance(&build.clade_distances)]
 }
 
-fn count(n: usize) -> f64 {
+/// A count as a float; reports never hold more than `u32::MAX`.
+fn leaves_as_f64(n: usize) -> f64 {
     f64::from(u32::try_from(n).expect("counts fit u32"))
 }
 
@@ -242,9 +238,9 @@ fn weighted_mean(values: &[(usize, f64)]) -> f64 {
     let total: usize = values.iter().map(|&(size, _)| size).sum();
     values
         .iter()
-        .map(|&(size, value)| count(size) * value)
+        .map(|&(size, value)| leaves_as_f64(size) * value)
         .sum::<f64>()
-        / count(total)
+        / leaves_as_f64(total)
 }
 
 fn partition_quality(reference: &Reference, build: &Build) -> Vec<f64> {
@@ -256,7 +252,7 @@ fn partition_quality(reference: &Reference, build: &Build) -> Vec<f64> {
             let leaves = leaf_set(block.iter().map(String::as_str), &reference.index);
             (
                 block.len(),
-                count(reference.topology.transfer_distance(&leaves)),
+                leaves_as_f64(reference.topology.transfer_distance(&leaves)),
             )
         })
         .collect();

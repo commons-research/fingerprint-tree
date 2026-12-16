@@ -88,9 +88,8 @@ pub struct Edge {
 pub struct FingerprintTree {
     /// Branches in preorder from the root; empty for fewer than two Leaves.
     pub edges: Vec<Edge>,
-    /// Structure ids of each Block, in Block order: the partition's fixed cluster order, read
-    /// from the partition the tree was built from. A Block lists the Twins of its Fingerprints
-    /// and leaves out Structures with a Zero fingerprint. An input of at most
+    /// Structure ids of each Block, in Block order, fixed for a given seed. A Block lists the
+    /// Twins of its Fingerprints and leaves out Structures with a Zero fingerprint. An input of at most
     /// [`Options::block_size`] distinct Fingerprints is one Block holding every kept Structure;
     /// no kept Structure gives no Block.
     pub blocks: Vec<Vec<String>>,
@@ -162,17 +161,17 @@ where
         .into_iter()
         .map(|s| kept_fingerprints[s])
         .collect();
-    // Blocks as groups of distinct Fingerprints, in Block order.
-    let (joined, groups): (_, Vec<Vec<usize>>) = if distinct.len() <= options.block_size {
+    // Each Block as the indices of its distinct Fingerprints, in Block order.
+    let (joined, block_groups): (_, Vec<Vec<usize>>) = if distinct.len() <= options.block_size {
         let matrix = distance::distance_matrix(&distinct);
         let joined = nj::neighbour_joining(matrix, distinct.len());
         (joined, vec![(0..distinct.len()).collect()])
     } else {
         let top = partition::partition(&distinct, options.block_size, options.seed);
-        let groups = top.blocks().into_iter().map(<[usize]>::to_vec).collect();
-        (splice::partitioned_tree(&distinct, &top), groups)
+        let block_groups = top.blocks().into_iter().map(<[usize]>::to_vec).collect();
+        (splice::partitioned_tree(&distinct, &top), block_groups)
     };
-    let blocks: Vec<Vec<String>> = groups
+    let blocks: Vec<Vec<String>> = block_groups
         .iter()
         .filter(|group| !group.is_empty())
         .map(|group| {
