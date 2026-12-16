@@ -125,6 +125,7 @@ pub(crate) fn neighbour_joining(mut d: Vec<f64>, m: usize) -> Unrooted {
         leaves: m,
         nodes: next_node,
         edges,
+        twin_edges: 0..0,
     }
 }
 
