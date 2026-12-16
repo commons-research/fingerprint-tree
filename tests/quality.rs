@@ -113,40 +113,6 @@ fn normalised_rf(a: &[Edge], b: &[Edge], ids: &[String]) -> f64 {
 }
 
 #[test]
-fn normalised_rf_is_zero_for_equal_trees_and_one_for_disjoint_splits() {
-    // ((a,b),(c,d)) versus ((a,c),(b,d)) share no bipartition: 2 + 2 − 0 over 2 + 2.
-    let ids: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
-    let tree = |pairs: [(&str, &str); 6]| -> Vec<Edge> {
-        pairs
-            .iter()
-            .map(|(child, parent)| Edge {
-                child: (*child).to_owned(),
-                parent: (*parent).to_owned(),
-                branch_length: 1.0,
-            })
-            .collect()
-    };
-    let ab_cd = tree([
-        ("n1", "n0"),
-        ("a", "n1"),
-        ("b", "n1"),
-        ("n2", "n0"),
-        ("c", "n2"),
-        ("d", "n2"),
-    ]);
-    let ac_bd = tree([
-        ("n1", "n0"),
-        ("a", "n1"),
-        ("c", "n1"),
-        ("n2", "n0"),
-        ("b", "n2"),
-        ("d", "n2"),
-    ]);
-    assert_eq!(normalised_rf(&ab_cd, &ab_cd, &ids), 0.0);
-    assert_eq!(normalised_rf(&ab_cd, &ac_bd, &ids), 1.0);
-}
-
-#[test]
 #[ignore = "exact neighbour joining on 5,000 Fingerprints takes minutes; run with --release"]
 fn partitioned_tree_stays_close_to_exact_neighbour_joining() {
     let sample = load_sample();

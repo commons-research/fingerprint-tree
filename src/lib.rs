@@ -93,8 +93,8 @@ pub struct FingerprintTree {
 ///
 /// Up to [`Options::block_size`] distinct Fingerprints are joined exactly, which needs all their
 /// pairwise Distances. Beyond that they are partitioned into blocks (recursive Tanimoto k-means)
-/// that are joined separately and spliced together, so memory stays proportional to the number
-/// of Structures plus one block's Distances.
+/// that are joined separately and spliced together, so peak memory is O(n + T·B²) for n Structures,
+/// block size B and T rayon threads: one block's Distances per thread.
 ///
 /// # Errors
 ///
@@ -161,7 +161,7 @@ where
         splice::partitioned_tree(&distinct, &top)
     };
     let unrooted = twins.expand(&joined);
-    let mut edges = tree::rooted_edges(&unrooted, &names);
+    let mut edges = tree::rooted_edges(&unrooted, &names, &seen);
     // Twin edges are 0 until here, so rooting is not shifted by ε.
     if edges.iter().any(|edge| edge.branch_length <= 0.0) {
         let epsilon = epsilon::epsilon(&distinct);

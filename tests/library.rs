@@ -78,22 +78,22 @@ fn four_structures_with_a_tie_follow_the_documented_tie_break_and_midpoint_in_an
     );
 }
 
+/// The tree of counts 1, 2, 4, 8, 16 named a to e.
+const FIVE_STRUCTURES: [(&str, &str, f64); 8] = [
+    ("n1", "n0", 5.0 / 768.0),
+    ("n2", "n1", 23.0 / 128.0),
+    ("a", "n2", 31.0 / 96.0),
+    ("b", "n2", 17.0 / 96.0),
+    ("c", "n1", 25.0 / 128.0),
+    ("n3", "n0", 133.0 / 768.0),
+    ("d", "n3", 21.0 / 128.0),
+    ("e", "n3", 43.0 / 128.0),
+];
+
 #[test]
 fn five_structures_match_canonical_neighbour_joining_with_an_off_centre_root() {
     let edges = build(&["a", "b", "c", "d", "e"], &[&[1], &[2], &[4], &[8], &[16]]).unwrap();
-    assert_edges(
-        &edges,
-        &[
-            ("n1", "n0", 5.0 / 768.0),
-            ("n2", "n1", 23.0 / 128.0),
-            ("a", "n2", 31.0 / 96.0),
-            ("b", "n2", 17.0 / 96.0),
-            ("c", "n1", 25.0 / 128.0),
-            ("n3", "n0", 133.0 / 768.0),
-            ("d", "n3", 21.0 / 128.0),
-            ("e", "n3", 43.0 / 128.0),
-        ],
-    );
+    assert_edges(&edges, &FIVE_STRUCTURES);
 }
 
 #[test]
@@ -128,6 +128,13 @@ fn internal_nodes_never_take_the_name_of_a_structure() {
             ("n2", "n3", 1.0 / 6.0),
         ],
     );
+}
+
+#[test]
+fn internal_nodes_never_take_the_name_of_a_dropped_structure() {
+    let tree = build_full(&["n0", "a", "b"], &[&[0], &[1], &[2]]);
+    assert_eq!(tree.dropped, ["n0"]);
+    assert_edges(&tree.edges, &[("a", "n1", 0.25), ("b", "n1", 0.25)]);
 }
 
 #[test]
@@ -371,29 +378,30 @@ fn twin_parents_have_exactly_their_twins_as_children_and_no_other_node_has_them(
 }
 
 #[test]
-fn the_tree_of_twinned_input_is_the_tree_of_the_distinct_fingerprints_with_the_twins_expanded() {
-    // Distinct fingerprints only, then the same with b and d twinned: every other edge unchanged.
-    let plain = build_full(&["a", "b", "c", "d"], &[&[1], &[2], &[4], &[8]]);
-    let twinned = build_full(
+fn twinning_leaves_the_edges_of_the_distinct_fingerprints_unchanged() {
+    // Counts 1, 2, 4, 8 give the tree of four_structures_with_a_tie…. With b and d twinned, the
+    // edges of the distinct fingerprints stay; each twinned Leaf becomes a parent n2 or n4 on the
+    // same edge, and its twins hang from it on ε = 1/4 edges.
+    let tree = build_full(
         &["a", "b", "b2", "c", "d", "d2", "d3"],
         &[&[1], &[2], &[2], &[4], &[8], &[8], &[8]],
     );
-    let lengths = |tree: &FingerprintTree, child: &str| {
-        tree.edges
-            .iter()
-            .find(|e| e.child == child)
-            .map(|e| e.branch_length)
-    };
-    // Twinned leaves b and d now name internal nodes in the plain tree's place: their edge
-    // lengths move to the parents, which are looked up through the twin.
-    let parent_length = |tree: &FingerprintTree, twin: &str| {
-        let parent = &tree.edges.iter().find(|e| e.child == twin).unwrap().parent;
-        lengths(tree, parent).unwrap()
-    };
-    assert_eq!(lengths(&twinned, "a"), lengths(&plain, "a"));
-    assert_eq!(lengths(&twinned, "c"), lengths(&plain, "c"));
-    assert_eq!(parent_length(&twinned, "b"), lengths(&plain, "b").unwrap());
-    assert_eq!(parent_length(&twinned, "d"), lengths(&plain, "d").unwrap());
+    assert_edges(
+        &tree.edges,
+        &[
+            ("n1", "n0", 0.109375),
+            ("a", "n1", 0.34375),
+            ("n2", "n1", 0.15625),
+            ("b", "n2", 0.25),
+            ("b2", "n2", 0.25),
+            ("n3", "n0", 0.109375),
+            ("c", "n3", 0.15625),
+            ("n4", "n3", 0.34375),
+            ("d", "n4", 0.25),
+            ("d2", "n4", 0.25),
+            ("d3", "n4", 0.25),
+        ],
+    );
 }
 
 /// Smallest positive Distance among the distinct fingerprints, by brute force.
@@ -511,12 +519,16 @@ fn partitioned(
 
 #[test]
 fn a_block_size_covering_every_fingerprint_gives_exact_neighbour_joining() {
-    let (ids, fingerprints) = scattered(30, 6);
-    let exact = build_tree(&ids, &fingerprints, &Options::default())
-        .unwrap()
-        .edges;
-    assert_eq!(partitioned(&ids, &fingerprints, 30, 7), exact);
-    assert_eq!(partitioned(&ids, &fingerprints, 1000, 99), exact);
+    // Whatever the seed, five distinct fingerprints in blocks of at least five give the edges of
+    // five_structures_match_canonical_neighbour_joining….
+    let ids: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+    let fingerprints: Vec<Vec<u32>> = [1, 2, 4, 8, 16].map(|count| vec![count]).to_vec();
+    for (block_size, seed) in [(5, 7), (1000, 99)] {
+        assert_edges(
+            &partitioned(&ids, &fingerprints, block_size, seed),
+            &FIVE_STRUCTURES,
+        );
+    }
 }
 
 #[test]

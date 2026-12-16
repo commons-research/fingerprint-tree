@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::tree::Unrooted;
+use crate::tree::{Branch, Unrooted, renumber};
 
 /// Structures grouped by identical Fingerprint.
 pub(crate) struct Twins {
@@ -45,41 +45,38 @@ impl Twins {
         debug_assert_eq!(tree.leaves, self.groups.len());
         let structures: usize = self.groups.iter().map(Vec::len).sum();
         let internal = tree.nodes - tree.leaves;
-        let mut parents = structures + internal;
-        // The node that takes the place of each group's Leaf.
-        let place: Vec<usize> = self
+        let mut nodes = structures + internal;
+        // The node that takes the place of each group's Leaf: its only member, or a new parent
+        // of all its members.
+        let group_node: Vec<usize> = self
             .groups
             .iter()
             .map(|group| match group[..] {
                 [only] => only,
                 _ => {
-                    parents += 1;
-                    parents - 1
+                    nodes += 1;
+                    nodes - 1
                 }
             })
             .collect();
-        let node = |n: usize| {
-            if n < tree.leaves {
-                place[n]
-            } else {
-                n - tree.leaves + structures
-            }
-        };
 
-        let mut edges: Vec<(usize, usize, f64)> = tree
+        let mut edges: Vec<Branch> = tree
             .edges
             .iter()
-            .map(|&(a, b, length)| (node(a), node(b), length))
+            .map(|branch| {
+                let node = |n| renumber(n, tree.leaves, structures, |group| group_node[group]);
+                Branch::new(node(branch.a), node(branch.b), branch.length)
+            })
             .collect();
         let start = edges.len();
-        for (group, &parent) in self.groups.iter().zip(&place) {
+        for (group, &parent) in self.groups.iter().zip(&group_node) {
             if group.len() > 1 {
-                edges.extend(group.iter().map(|&member| (member, parent, 0.0)));
+                edges.extend(group.iter().map(|&member| Branch::new(member, parent, 0.0)));
             }
         }
         Unrooted {
             leaves: structures,
-            nodes: parents,
+            nodes,
             twin_edges: start..edges.len(),
             edges,
         }

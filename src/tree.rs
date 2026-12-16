@@ -5,16 +5,45 @@ use std::ops::Range;
 
 use crate::Edge;
 
+/// One branch of an unrooted tree, joining nodes `a` and `b`; their order carries no meaning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Branch {
+    pub a: usize,
+    pub b: usize,
+    pub length: f64,
+}
+
+impl Branch {
+    pub(crate) fn new(a: usize, b: usize, length: f64) -> Self {
+        Self { a, b, length }
+    }
+}
+
 /// An unrooted tree: leaves are nodes `0..leaves`, internal nodes follow up to `nodes`.
 pub(crate) struct Unrooted {
     pub leaves: usize,
     pub nodes: usize,
-    /// `(a, b, length)`, every length non-negative.
-    pub edges: Vec<(usize, usize, f64)>,
+    /// Every length non-negative.
+    pub edges: Vec<Branch>,
     /// Indices into `edges` of the edges joining Twins to their shared parent. Rooting never
     /// changes these indices: the edge that receives the root is never a twin edge, and the
     /// edge it adds goes last.
     pub twin_edges: Range<usize>,
+}
+
+/// Renumbers `node` of a tree of `leaves` leaves followed by internal nodes into a larger tree:
+/// leaf `l` becomes `leaf(l)` and internal node `leaves + k` becomes `first_internal + k`.
+pub(crate) fn renumber(
+    node: usize,
+    leaves: usize,
+    first_internal: usize,
+    leaf: impl FnOnce(usize) -> usize,
+) -> usize {
+    if node < leaves {
+        leaf(node)
+    } else {
+        first_internal + node - leaves
+    }
 }
 
 /// Where the root goes: on an existing internal node, or inside an edge.
@@ -26,30 +55,45 @@ enum RootPlace {
 
 type Adjacency = Vec<Vec<(usize, f64)>>;
 
-fn adjacency(nodes: usize, edges: &[(usize, usize, f64)]) -> Adjacency {
+fn adjacency(nodes: usize, edges: &[Branch]) -> Adjacency {
     let mut adj = vec![Vec::new(); nodes];
-    for &(a, b, length) in edges {
-        adj[a].push((b, length));
-        adj[b].push((a, length));
+    for edge in edges {
+        adj[edge.a].push((edge.b, edge.length));
+        adj[edge.b].push((edge.a, edge.length));
     }
     adj
 }
 
-/// Distance from `start` to every node and each node's neighbour towards `start`.
-fn sweep(adj: &Adjacency, start: usize) -> (Vec<f64>, Vec<usize>) {
+/// A depth-first walk of the tree from one node.
+struct Walk {
+    /// Nodes in the order they were visited, the start first.
+    order: Vec<usize>,
+    /// Each node's neighbour towards the start; `None` for the start.
+    parent: Vec<Option<usize>>,
+    /// Distance from the start to every node.
+    dist: Vec<f64>,
+}
+
+fn walk(adj: &Adjacency, start: usize) -> Walk {
+    let mut order = Vec::with_capacity(adj.len());
+    let mut parent = vec![None; adj.len()];
     let mut dist = vec![0.0; adj.len()];
-    let mut parent = vec![usize::MAX; adj.len()];
     let mut stack = vec![start];
     while let Some(node) = stack.pop() {
+        order.push(node);
         for &(next, length) in &adj[node] {
-            if next != parent[node] {
-                parent[next] = node;
+            if Some(next) != parent[node] {
+                parent[next] = Some(node);
                 dist[next] = dist[node] + length;
                 stack.push(next);
             }
         }
     }
-    (dist, parent)
+    Walk {
+        order,
+        parent,
+        dist,
+    }
 }
 
 /// First leaf at the largest distance (smallest index on ties).
@@ -68,13 +112,12 @@ fn farthest_leaf(dist: &[f64], leaves: usize) -> usize {
 /// spot. The path used is the one from `a`, the lowest-index leaf farthest from leaf 0, to `b`,
 /// the lowest-index leaf farthest from `a`; the root is the first node of it at or past the half.
 fn midpoint(tree: &Unrooted, adj: &Adjacency) -> RootPlace {
-    let (dist, _) = sweep(adj, 0);
-    let a = farthest_leaf(&dist, tree.leaves);
-    let (dist, parent) = sweep(adj, a);
+    let a = farthest_leaf(&walk(adj, 0).dist, tree.leaves);
+    let Walk { parent, dist, .. } = walk(adj, a);
     let b = farthest_leaf(&dist, tree.leaves);
     let mut path = vec![b];
-    while *path.last().expect("path is non-empty") != a {
-        path.push(parent[*path.last().expect("path is non-empty")]);
+    while let Some(up) = parent[path[path.len() - 1]] {
+        path.push(up);
     }
     path.reverse();
 
@@ -101,17 +144,16 @@ fn midpoint(tree: &Unrooted, adj: &Adjacency) -> RootPlace {
 
 /// The place `offset` from `from` along the edge joining `from` and `to`.
 fn edge_place(tree: &Unrooted, from: usize, to: usize, offset: f64) -> RootPlace {
-    let (index, &(a, _, _)) = tree
+    let (index, edge) = tree
         .edges
         .iter()
         .enumerate()
-        .find(|(_, e)| (e.0, e.1) == (from, to) || (e.0, e.1) == (to, from))
+        .find(|(_, e)| (e.a, e.b) == (from, to) || (e.a, e.b) == (to, from))
         .expect("path edges exist");
-    if a == from {
+    if edge.a == from {
         RootPlace::Edge(index, offset)
     } else {
-        let length = tree.edges[index].2;
-        RootPlace::Edge(index, length - offset)
+        RootPlace::Edge(index, edge.length - offset)
     }
 }
 
@@ -119,8 +161,13 @@ fn edge_place(tree: &Unrooted, from: usize, to: usize, offset: f64) -> RootPlace
 ///
 /// The edges come in preorder from the root; the children of a node are ordered by their smallest
 /// leaf index. Internal nodes are named `n<k>` in that preorder, `k` counting up from 0 and
-/// skipping any name equal to a leaf name. The root is only ever a parent.
-pub(crate) fn rooted_edges(tree: &Unrooted, leaf_names: &[&str]) -> Vec<Edge> {
+/// skipping any name in `taken`, which holds every Structure id, dropped ones included. The root
+/// is only ever a parent.
+pub(crate) fn rooted_edges(
+    tree: &Unrooted,
+    leaf_names: &[&str],
+    taken: &HashSet<&str>,
+) -> Vec<Edge> {
     debug_assert_eq!(leaf_names.len(), tree.leaves);
     if tree.leaves < 2 {
         return Vec::new();
@@ -135,77 +182,65 @@ pub(crate) fn rooted_edges(tree: &Unrooted, leaf_names: &[&str]) -> Vec<Edge> {
                 !tree.twin_edges.contains(&index),
                 "the root never splits the polytomy of Twins"
             );
-            let (a, b, length) = edges[index];
+            let Branch { a, b, length } = edges[index];
             let root = nodes;
             nodes += 1;
-            edges[index] = (a, root, offset);
-            edges.push((root, b, length - offset));
+            edges[index] = Branch::new(a, root, offset);
+            edges.push(Branch::new(root, b, length - offset));
             root
         }
     };
 
     // Root the tree: children and the smallest leaf index below each node.
     let adj = adjacency(nodes, &edges);
-    let mut parent = vec![usize::MAX; nodes];
-    let mut order = Vec::with_capacity(nodes);
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        order.push(node);
-        for &(next, _) in &adj[node] {
-            if next != parent[node] {
-                parent[next] = node;
-                stack.push(next);
-            }
-        }
-    }
-    let mut first_leaf: Vec<usize> = (0..nodes)
-        .map(|n| if n < tree.leaves { n } else { usize::MAX })
-        .collect();
+    let Walk { order, parent, .. } = walk(&adj, root);
+    let mut first_leaf: Vec<Option<usize>> =
+        (0..nodes).map(|n| (n < tree.leaves).then_some(n)).collect();
     for &node in order.iter().skip(1).rev() {
-        let p = parent[node];
-        first_leaf[p] = first_leaf[p].min(first_leaf[node]);
+        let up = parent[node].expect("only the root has no parent");
+        first_leaf[up] = first_leaf[up].into_iter().chain(first_leaf[node]).min();
     }
     let mut children: Adjacency = vec![Vec::new(); nodes];
     for &node in order.iter().skip(1) {
+        let up = parent[node].expect("only the root has no parent");
         let length = adj[node]
             .iter()
-            .find(|&&(n, _)| n == parent[node])
+            .find(|&&(n, _)| n == up)
             .expect("a node knows its parent")
             .1;
-        children[parent[node]].push((node, length));
+        children[up].push((node, length));
     }
     for list in &mut children {
         list.sort_by_key(|&(child, _)| first_leaf[child]);
     }
 
     // Preorder naming and output.
-    let used: HashSet<&str> = leaf_names.iter().copied().collect();
     let mut counter = 0usize;
     let mut names: Vec<String> = vec![String::new(); nodes];
     for (leaf, name) in leaf_names.iter().enumerate() {
         names[leaf] = (*name).to_owned();
     }
     let mut out = Vec::with_capacity(nodes - 1);
-    let mut stack = vec![(root, usize::MAX, 0.0)];
-    while let Some((node, parent, length)) = stack.pop() {
+    let mut stack: Vec<(usize, Option<usize>, f64)> = vec![(root, None, 0.0)];
+    while let Some((node, up, length)) = stack.pop() {
         if node >= tree.leaves {
             names[node] = loop {
                 let name = format!("n{counter}");
                 counter += 1;
-                if !used.contains(name.as_str()) {
+                if !taken.contains(name.as_str()) {
                     break name;
                 }
             };
         }
-        if parent != usize::MAX {
+        if let Some(up) = up {
             out.push(Edge {
                 child: names[node].clone(),
-                parent: names[parent].clone(),
+                parent: names[up].clone(),
                 branch_length: length,
             });
         }
         for &(child, child_length) in children[node].iter().rev() {
-            stack.push((child, node, child_length));
+            stack.push((child, Some(node), child_length));
         }
     }
     out
