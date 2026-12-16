@@ -1,8 +1,26 @@
-# fmt, clippy and tests.
-check:
+# All CI gates, in CI order. Last line is `ci: ok` only when every gate passed.
+ci: check semver
+    @echo "ci: ok"
+
+# fmt, clippy, glossary and tests.
+check: glossary
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
     cargo test --all-features
+
+# Fails when the public API breaks without a matching version bump.
+semver baseline="main":
+    @command -v cargo-semver-checks >/dev/null || { echo "cargo-semver-checks missing: cargo binstall cargo-semver-checks" >&2; exit 1; }
+    cargo semver-checks check-release --baseline-rev {{baseline}}
+
+# Fails on GLOSSARY.md's avoided terms. Allowed: "mean count vector" (a centre, not a
+# Fingerprint) and "duplicate id" (an input error, not Twins).
+glossary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    hits=$(grep -rnIiwE 'vectors?|profiles?|compounds?|tips?|OTUs?|taxon|taxa|duplicates?|dissimilarity|soergel|phylogen[a-z]*|dendrograms?' \
+        src examples tests/*.rs README.md | grep -viE 'mean count vector|duplicate id' || true)
+    if [ -n "$hits" ]; then echo "GLOSSARY.md avoided terms:" >&2; echo "$hits" >&2; exit 1; fi
 
 # Time the release CLI at the ~1e5 scale: `just bench <biosynfoni.tsv>` preprocesses Biosynfoni's
 # per-occurrence table (untimed), then builds the tree with default options and reports wall time,
