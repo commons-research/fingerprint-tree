@@ -1,0 +1,117 @@
+//! End-to-end checks of the `fingerprint-tree` binary.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn fingerprint_tree(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fingerprint-tree"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "fingerprint-tree-cli-{name}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn tsv_in_edge_table_out() {
+    let dir = scratch_dir("smoke");
+    fs::write(
+        dir.join("in.tsv"),
+        "id\tx\ty\na\t1\t0\nb\t0\t1\nc\t2\t2\nd\t1\t1\n",
+    )
+    .unwrap();
+    let out = fingerprint_tree(&dir, &["-o", "edges.tsv", "in.tsv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("edges.tsv")).unwrap(),
+        "child\tparent\tbranch_length\n\
+         n1\tn0\t0.03125\n\
+         a\tn1\t0.4375\n\
+         c\tn1\t0.3125\n\
+         n2\tn0\t0.03125\n\
+         b\tn2\t0.4375\n\
+         d\tn2\t0.0625\n"
+    );
+    assert_eq!(files(&dir), ["edges.tsv", "in.tsv"]);
+}
+
+#[test]
+fn id_column_names_the_id_and_every_other_column_is_a_count() {
+    let dir = scratch_dir("id-column");
+    fs::write(dir.join("in.tsv"), "x\tname\ty\n1\ta\t0\n0\tb\t1\n").unwrap();
+    let out = fingerprint_tree(&dir, &["--id-column", "name", "-o", "edges.tsv", "in.tsv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("edges.tsv")).unwrap(),
+        "child\tparent\tbranch_length\na\tn0\t0.5\nb\tn0\t0.5\n"
+    );
+}
+
+#[test]
+fn bad_input_fails_with_a_message_and_writes_nothing() {
+    let cases: [(&str, &str, &str); 6] = [
+        ("dup", "id\tx\na\t1\nb\t2\na\t3\n", "duplicate id `a`"),
+        (
+            "ragged",
+            "id\tx\ty\na\t1\t1\nb\t2\n",
+            "line 3: 2 cells, but the header has 3 columns",
+        ),
+        (
+            "text",
+            "id\tx\na\t1\nb\tmany\n",
+            "line 3, column `x`: `many` is not a non-negative integer",
+        ),
+        (
+            "negative",
+            "id\tx\na\t1\nb\t-2\n",
+            "line 3, column `x`: `-2` is not a non-negative integer",
+        ),
+        (
+            "fraction",
+            "id\tx\na\t1\nb\t2.5\n",
+            "line 3, column `x`: `2.5` is not a non-negative integer",
+        ),
+        ("column", "id\tx\na\t1\n", "no column named `nope`"),
+    ];
+    for (name, input, message) in cases {
+        let dir = scratch_dir(name);
+        fs::write(dir.join("in.tsv"), input).unwrap();
+        let args: &[&str] = if name == "column" {
+            &["--id-column", "nope", "-o", "edges.tsv", "in.tsv"]
+        } else {
+            &["-o", "edges.tsv", "in.tsv"]
+        };
+        let out = fingerprint_tree(&dir, args);
+        assert!(!out.status.success(), "{name}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{name}: {stderr}");
+        assert_eq!(files(&dir), ["in.tsv"], "{name}");
+    }
+}

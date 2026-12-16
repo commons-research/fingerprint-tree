@@ -1,0 +1,242 @@
+//! Behaviour of the library entry point.
+
+use std::collections::{HashMap, HashSet};
+
+use fingerprint_tree::{Edge, Error, Options, build_tree};
+
+fn build(ids: &[&str], fingerprints: &[&[u32]]) -> Result<Vec<Edge>, Error> {
+    build_tree(ids, fingerprints, &Options::default()).map(|tree| tree.edges)
+}
+
+fn assert_edges(actual: &[Edge], expected: &[(&str, &str, f64)]) {
+    let actual: Vec<(&str, &str, f64)> = actual
+        .iter()
+        .map(|e| (e.child.as_str(), e.parent.as_str(), e.branch_length))
+        .collect();
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!(
+            a.0 == e.0 && a.1 == e.1 && (a.2 - e.2).abs() < 1e-12,
+            "{actual:?} != {expected:?}"
+        );
+    }
+}
+
+/// Deterministic pseudo-random fingerprints without zero rows.
+fn scattered(n: usize, width: usize) -> (Vec<String>, Vec<Vec<u32>>) {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let ids = (0..n).map(|i| format!("s{i}")).collect();
+    let fingerprints = (0..n)
+        .map(|_| {
+            let mut counts: Vec<u32> = (0..width).map(|_| (next() % 6) as u32).collect();
+            counts[0] += 1;
+            counts
+        })
+        .collect();
+    (ids, fingerprints)
+}
+
+#[test]
+fn two_structures_hang_from_a_root_at_half_their_distance() {
+    // Distance 1 − 1/2.
+    let edges = build(&["a", "b"], &[&[1], &[2]]).unwrap();
+    assert_edges(&edges, &[("a", "n0", 0.25), ("b", "n0", 0.25)]);
+}
+
+#[test]
+fn three_structures_join_at_a_root_on_the_node_in_the_middle_of_the_longest_path() {
+    // d(a,b) = 1, d(a,c) = d(b,c) = 2/3: the star centre lies at the midpoint of a–b.
+    let edges = build(&["a", "b", "c"], &[&[2, 0], &[0, 2], &[1, 1]]).unwrap();
+    assert_edges(
+        &edges,
+        &[("a", "n0", 0.5), ("b", "n0", 0.5), ("c", "n0", 1.0 / 6.0)],
+    );
+}
+
+#[test]
+fn four_structures_with_a_tie_follow_the_documented_tie_break_and_midpoint_in_an_edge() {
+    // Counts 1, 2, 4, 8: d = 1/2 for neighbours, 3/4 and 7/8 further out. Q ties between (a,b)
+    // and (c,d); (a,b) joins first. The longest path a–d (29/32) is halved inside the edge
+    // between the two joined nodes (7/32 long), splitting it 7/64 + 7/64.
+    let edges = build(&["a", "b", "c", "d"], &[&[1], &[2], &[4], &[8]]).unwrap();
+    assert_edges(
+        &edges,
+        &[
+            ("n1", "n0", 0.109375),
+            ("a", "n1", 0.34375),
+            ("b", "n1", 0.15625),
+            ("n2", "n0", 0.109375),
+            ("c", "n2", 0.15625),
+            ("d", "n2", 0.34375),
+        ],
+    );
+}
+
+#[test]
+fn five_structures_match_canonical_neighbour_joining_with_an_off_centre_root() {
+    let edges = build(&["a", "b", "c", "d", "e"], &[&[1], &[2], &[4], &[8], &[16]]).unwrap();
+    assert_edges(
+        &edges,
+        &[
+            ("n1", "n0", 5.0 / 768.0),
+            ("n2", "n1", 23.0 / 128.0),
+            ("a", "n2", 31.0 / 96.0),
+            ("b", "n2", 17.0 / 96.0),
+            ("c", "n1", 25.0 / 128.0),
+            ("n3", "n0", 133.0 / 768.0),
+            ("d", "n3", 21.0 / 128.0),
+            ("e", "n3", 43.0 / 128.0),
+        ],
+    );
+}
+
+#[test]
+fn all_distances_equal_resolves_every_tie_by_creation_order() {
+    // Every Q ties, so (a,b) joins; the final join leaves a zero edge between the two joined
+    // nodes. The longest path from the lowest-index farthest leaf puts the root on a's parent.
+    let edges = build(
+        &["a", "b", "c", "d"],
+        &[&[1, 0, 0, 0], &[0, 1, 0, 0], &[0, 0, 1, 0], &[0, 0, 0, 1]],
+    )
+    .unwrap();
+    assert_edges(
+        &edges,
+        &[
+            ("a", "n0", 0.5),
+            ("b", "n0", 0.5),
+            ("n1", "n0", 0.0),
+            ("c", "n1", 0.5),
+            ("d", "n1", 0.5),
+        ],
+    );
+}
+
+#[test]
+fn internal_nodes_never_take_the_name_of_a_structure() {
+    let edges = build(&["n0", "n1", "n2"], &[&[2, 0], &[0, 2], &[1, 1]]).unwrap();
+    assert_edges(
+        &edges,
+        &[
+            ("n0", "n3", 0.5),
+            ("n1", "n3", 0.5),
+            ("n2", "n3", 1.0 / 6.0),
+        ],
+    );
+}
+
+#[test]
+fn fewer_than_two_structures_give_an_empty_tree() {
+    assert!(build(&[], &[]).unwrap().is_empty());
+    assert!(build(&["a"], &[&[3, 1]]).unwrap().is_empty());
+}
+
+#[test]
+fn the_tree_is_connected_has_one_root_that_is_never_a_child_and_keeps_every_structure() {
+    let (ids, fingerprints) = scattered(60, 5);
+    let edges = build_tree(&ids, &fingerprints, &Options::default())
+        .unwrap()
+        .edges;
+
+    let mut parent_of: HashMap<&str, &str> = HashMap::new();
+    for edge in &edges {
+        assert!(edge.branch_length >= 0.0);
+        assert!(
+            parent_of
+                .insert(edge.child.as_str(), edge.parent.as_str())
+                .is_none(),
+            "{} is a child twice",
+            edge.child
+        );
+    }
+    let roots: HashSet<&str> = edges
+        .iter()
+        .map(|e| e.parent.as_str())
+        .filter(|p| !parent_of.contains_key(p))
+        .collect();
+    assert_eq!(roots.len(), 1, "{roots:?}");
+    let root = *roots.iter().next().unwrap();
+    assert!(!ids.iter().any(|id| id == root));
+    for id in &ids {
+        assert!(parent_of.contains_key(id.as_str()), "{id} is missing");
+        let mut node = id.as_str();
+        let mut steps = 0;
+        while node != root {
+            node = parent_of[node];
+            steps += 1;
+            assert!(steps <= edges.len(), "cycle above {id}");
+        }
+    }
+    let internal = edges.len() + 1 - ids.len();
+    assert!(
+        parent_of.keys().filter(|k| k.starts_with('n')).count() == internal - 1,
+        "internal nodes other than the root"
+    );
+}
+
+#[test]
+fn output_is_identical_for_every_thread_count() {
+    let (ids, fingerprints) = scattered(150, 8);
+    let run = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| build_tree(&ids, &fingerprints, &Options::default()).unwrap())
+    };
+    let one = run(1);
+    assert_eq!(one, run(2));
+    assert_eq!(one, run(7));
+}
+
+#[test]
+fn a_repeated_id_is_an_error() {
+    assert_eq!(
+        build(&["a", "b", "a"], &[&[1], &[2], &[3]]),
+        Err(Error::DuplicateId("a".into()))
+    );
+}
+
+#[test]
+fn fingerprints_of_different_lengths_are_an_error() {
+    assert_eq!(
+        build(&["a", "b"], &[&[1, 2], &[1]]),
+        Err(Error::RaggedFingerprint {
+            id: "b".into(),
+            expected: 2,
+            found: 1
+        })
+    );
+}
+
+#[test]
+fn fingerprints_without_counts_are_an_error() {
+    assert_eq!(
+        build(&["a", "b"], &[&[], &[]]),
+        Err(Error::EmptyFingerprint("a".into()))
+    );
+}
+
+#[test]
+fn ids_and_fingerprints_of_different_numbers_are_an_error() {
+    assert_eq!(
+        build(&["a", "b"], &[&[1]]),
+        Err(Error::LengthMismatch {
+            ids: 2,
+            fingerprints: 1
+        })
+    );
+}
+
+#[test]
+fn a_zero_fingerprint_is_an_error_until_structures_with_one_are_dropped() {
+    assert_eq!(
+        build(&["a", "b"], &[&[1], &[0]]),
+        Err(Error::ZeroFingerprint("b".into()))
+    );
+}
