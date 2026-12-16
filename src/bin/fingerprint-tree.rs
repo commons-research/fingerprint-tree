@@ -31,6 +31,9 @@ struct Args {
     /// `<output stem>.dropped.tsv` next to the edge table.
     #[arg(long)]
     dropped: Option<PathBuf>,
+    /// Number of threads; all cores by default. The output does not depend on it.
+    #[arg(short = 'j', long, value_parser = clap::value_parser!(u32).range(1..))]
+    threads: Option<u32>,
 }
 
 struct Table {
@@ -97,7 +100,12 @@ fn main() -> Result<()> {
     let options = Options::default()
         .with_block_size(args.block_size)
         .with_seed(args.seed);
-    let tree = build_tree(&table.ids, &table.fingerprints, &options)?;
+    let mut pool = rayon::ThreadPoolBuilder::new();
+    if let Some(threads) = args.threads {
+        pool = pool.num_threads(threads as usize);
+    }
+    let pool = pool.build().context("cannot start the thread pool")?;
+    let tree = pool.install(|| build_tree(&table.ids, &table.fingerprints, &options))?;
 
     let dropped_path = args
         .dropped

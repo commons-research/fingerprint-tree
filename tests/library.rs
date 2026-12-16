@@ -195,6 +195,26 @@ fn output_is_identical_for_every_thread_count() {
 }
 
 #[test]
+fn partitioned_output_is_identical_for_every_thread_count() {
+    let (ids, fingerprints) = scattered(400, 8);
+    for (block_size, seed) in [(10, 0), (30, 5)] {
+        let options = Options::default()
+            .with_block_size(block_size)
+            .with_seed(seed);
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| build_tree(&ids, &fingerprints, &options).unwrap())
+        };
+        let one = run(1);
+        assert_eq!(one, run(4), "B={block_size}");
+        assert_eq!(one, run(8), "B={block_size}");
+    }
+}
+
+#[test]
 fn a_repeated_id_is_an_error() {
     assert_eq!(
         build(&["a", "b", "a"], &[&[1], &[2], &[3]]),

@@ -210,3 +210,37 @@ fn block_size_and_seed_flags_build_a_partitioned_tree() {
         );
     }
 }
+
+#[test]
+fn threads_flag_sets_the_pool_without_changing_the_output() {
+    let dir = scratch_dir("threads");
+    let mut input = String::from("id\tx\ty\tz\n");
+    for i in 0..60u32 {
+        input.push_str(&format!(
+            "s{i}\t{}\t{}\t{}\n",
+            i % 7 + 1,
+            (i * 7) % 5,
+            i % 3
+        ));
+    }
+    fs::write(dir.join("in.tsv"), input).unwrap();
+    let run = |threads: &str, output: &str| {
+        let out = fingerprint_tree(
+            &dir,
+            &["--block-size", "5", "-j", threads, "-o", output, "in.tsv"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::read(dir.join(output)).unwrap()
+    };
+    let one = run("1", "one.tsv");
+    assert_eq!(one, run("4", "four.tsv"));
+    assert_eq!(one, run("8", "eight.tsv"));
+
+    let out = fingerprint_tree(&dir, &["-j", "0", "-o", "zero.tsv", "in.tsv"]);
+    assert!(!out.status.success());
+    assert!(!dir.join("zero.tsv").exists());
+}
