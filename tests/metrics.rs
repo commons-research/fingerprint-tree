@@ -5,7 +5,10 @@
 mod metrics;
 
 use fingerprint_tree::Edge;
-use metrics::{bipartitions, cophenetic_spearman, leaf_index, normalised_rf};
+use metrics::{
+    Topology, bipartitions, clade_size, clades, cophenetic_spearman, leaf_index, leaf_set,
+    normalised_rf, recovery_by_band,
+};
 
 /// Edges from `parent>child` pairs; branch lengths do not matter to topology metrics.
 fn tree(pairs: &[&str]) -> Vec<Edge> {
@@ -106,6 +109,193 @@ fn a_degree_two_root_yields_one_bipartition_not_two() {
 fn eight_leaf_tree_has_the_hand_counted_bipartitions() {
     // Splits: AB, CD, EF, GH, EFGH (= ABCD); n3's side and its complement collapse.
     assert_eq!(count(&tree(EIGHT), "A B C D E F G H"), 5);
+}
+
+/// Edges `parent>prefix1 .. parent>prefixN`.
+fn star(parent: &str, prefix: &str, n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("{parent}>{prefix}{i}")).collect()
+}
+
+fn from_strings(pairs: &[String]) -> Vec<Edge> {
+    tree(&pairs.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn names(prefix: &str, range: std::ops::RangeInclusive<usize>) -> Vec<String> {
+    range.map(|i| format!("{prefix}{i}")).collect()
+}
+
+/// Leaves `a1..a10`, `b1..b6`, `c1..c8` under a degree-3 root. The clades (smaller sides) are
+/// `a1..a8` (8), `a1..a10` (10), `b1..b6` (6) and `c1..c8` (8).
+fn three_groups() -> (Vec<Edge>, Vec<String>) {
+    let mut pairs: Vec<String> = ["r>nA", "r>nB", "r>nC", "nA>nA1", "nA>a9", "nA>a10"]
+        .map(str::to_owned)
+        .into();
+    pairs.extend(star("nA1", "a", 8));
+    pairs.extend(star("nB", "b", 6));
+    pairs.extend(star("nC", "c", 8));
+    let mut ids = names("a", 1..=10);
+    ids.extend(names("b", 1..=6));
+    ids.extend(names("c", 1..=8));
+    (from_strings(&pairs), ids)
+}
+
+/// `three_groups` with leaf `a10` moved from the `a` group into the `b` group.
+fn a10_moved_to_b() -> Vec<Edge> {
+    let mut pairs: Vec<String> = ["r>nA", "r>nB", "r>nC", "nA>nA1", "nA>a9", "nB>a10"]
+        .map(str::to_owned)
+        .into();
+    pairs.extend(star("nA1", "a", 8));
+    pairs.extend(star("nB", "b", 6));
+    pairs.extend(star("nC", "c", 8));
+    from_strings(&pairs)
+}
+
+/// The (size, transfer distance) of every clade of `reference` in `other`, sorted.
+fn size_and_distance(reference: &[Edge], other: &[Edge], ids: &[String]) -> Vec<(usize, usize)> {
+    let index = leaf_index(ids);
+    let reference = clades(reference, &index);
+    let distances = Topology::new(other, &index).transfer_distances(&reference);
+    let mut found: Vec<_> = reference
+        .iter()
+        .map(|c| clade_size(c))
+        .zip(distances)
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+#[test]
+fn a_clade_is_the_smaller_side_of_a_bipartition() {
+    let (edges, ids) = three_groups();
+    let index = leaf_index(&ids);
+    let mut sizes: Vec<usize> = clades(&edges, &index)
+        .iter()
+        .map(|c| clade_size(c))
+        .collect();
+    sizes.sort_unstable();
+    // The root has degree 3, so no bipartition is counted twice.
+    assert_eq!(sizes, [6, 8, 8, 10]);
+}
+
+#[test]
+fn clades_of_an_equal_split_take_the_side_without_the_first_leaf() {
+    // Eight leaves: the bridge splits ABCD | EFGH; the clade is EFGH.
+    let ids = ids("A B C D E F G H");
+    let index = leaf_index(&ids);
+    let found = clades(&tree(EIGHT), &index);
+    assert_eq!(found.len(), 5);
+    assert!(found.contains(&leaf_set(["E", "F", "G", "H"], &index)));
+    assert!(!found.contains(&leaf_set(["A", "B", "C", "D"], &index)));
+}
+
+#[test]
+fn identical_trees_recover_every_clade_at_transfer_distance_zero() {
+    let (edges, ids) = three_groups();
+    let found = size_and_distance(&edges, &edges, &ids);
+    assert_eq!(found, [(6, 0), (8, 0), (8, 0), (10, 0)]);
+    let index = leaf_index(&ids);
+    let reference = clades(&edges, &index);
+    let distances = vec![0; reference.len()];
+    assert_eq!(
+        recovery_by_band(&reference, &distances),
+        [Some(1.0), Some(1.0), None, None]
+    );
+}
+
+#[test]
+fn moving_one_leaf_gives_the_hand_computed_transfer_distance() {
+    // a10 leaves the a group for the b group. Clade a1..a10 is one Leaf from a1..a9; clade
+    // b1..b6 is one Leaf from b1..b6+a10; a1..a8 and c1..c8 are untouched.
+    let (edges, ids) = three_groups();
+    let found = size_and_distance(&edges, &a10_moved_to_b(), &ids);
+    assert_eq!(found, [(6, 1), (8, 0), (8, 0), (10, 1)]);
+}
+
+#[test]
+fn moving_one_leaf_gives_the_hand_computed_recovery_per_band() {
+    // Of the three clades of 2-9 Leaves, a1..a8 and c1..c8 are found, b1..b6 is not; the only
+    // clade of 10-99 Leaves, a1..a10, is not found. No larger clades exist.
+    let (edges, ids) = three_groups();
+    let index = leaf_index(&ids);
+    let reference = clades(&edges, &index);
+    let distances = Topology::new(&a10_moved_to_b(), &index).transfer_distances(&reference);
+    assert_eq!(
+        recovery_by_band(&reference, &distances),
+        [Some(2.0 / 3.0), Some(0.0), None, None]
+    );
+}
+
+#[test]
+fn bands_include_both_limits() {
+    // Clades of 2, 9, 10, 99, 100, 999, 1000 and 1500 Leaves with hand-picked distances.
+    let sizes = [2, 9, 10, 99, 100, 999, 1000, 1500];
+    let distances = [0, 0, 0, 1, 1, 1, 0, 1];
+    let reference: Vec<Vec<u64>> = sizes
+        .iter()
+        .map(|&size| {
+            let mut set = vec![0u64; 24];
+            (0..size).for_each(|bit| set[bit / 64] |= 1 << (bit % 64));
+            set
+        })
+        .collect();
+    assert_eq!(
+        recovery_by_band(&reference, &distances),
+        [Some(1.0), Some(0.5), Some(0.0), Some(0.5)]
+    );
+}
+
+#[test]
+fn clades_beyond_one_word_of_leaves_are_measured_alike() {
+    // 70 Leaves in three groups of 30, 30 and 10; x30 moves into the y group.
+    let groups = |moved: bool| {
+        let mut pairs: Vec<String> = ["r>nX", "r>nY", "r>nZ"].map(str::to_owned).into();
+        pairs.extend(star("nX", "x", if moved { 29 } else { 30 }));
+        pairs.extend(star("nY", "y", 30));
+        pairs.extend(star("nZ", "z", 10));
+        if moved {
+            pairs.push("nY>x30".to_owned());
+        }
+        from_strings(&pairs)
+    };
+    let reference = groups(false);
+    let moved = groups(true);
+    let mut ids = names("x", 1..=30);
+    ids.extend(names("y", 1..=30));
+    ids.extend(names("z", 1..=10));
+    assert_eq!(
+        size_and_distance(&reference, &moved, &ids),
+        [(10, 0), (30, 1), (30, 1)]
+    );
+}
+
+#[test]
+fn a_leaf_set_that_is_a_clade_is_at_distance_zero_from_it() {
+    let (edges, ids) = three_groups();
+    let index = leaf_index(&ids);
+    let topology = Topology::new(&edges, &index);
+    let block = leaf_set(names("a", 1..=8).iter().map(String::as_str), &index);
+    assert_eq!(topology.transfer_distance(&block), 0);
+}
+
+#[test]
+fn a_leaf_set_one_move_from_a_clade_is_at_distance_one() {
+    let (edges, ids) = three_groups();
+    let index = leaf_index(&ids);
+    let topology = Topology::new(&edges, &index);
+    let mut leaves = names("a", 1..=8);
+    leaves.push("b1".to_owned());
+    let block = leaf_set(leaves.iter().map(String::as_str), &index);
+    assert_eq!(topology.transfer_distance(&block), 1);
+}
+
+#[test]
+fn a_scattered_leaf_set_is_at_most_its_size_minus_one_away() {
+    // a1, b1, c1 share no clade; moving two Leaves onto the third reaches the Leaf itself.
+    let (edges, ids) = three_groups();
+    let index = leaf_index(&ids);
+    let topology = Topology::new(&edges, &index);
+    let block = leaf_set(["a1", "b1", "c1"], &index);
+    assert_eq!(topology.transfer_distance(&block), 2);
 }
 
 /// Edges from `parent>child:length` triples.
