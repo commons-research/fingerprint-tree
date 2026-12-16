@@ -32,11 +32,11 @@ A rooted tree whose **Leaves** are **Structures**, built by a distance-based met
 _Avoid_: phylogeny, phylogenetic tree, dendrogram
 
 **Block**:
-A group of at most B distinct **Fingerprints** that is joined on its own when the input holds more than B.
+A group of at most B distinct **Fingerprints** that is joined on its own by exact neighbour joining. An input of at most B distinct **Fingerprints** is one Block.
 _Avoid_: chunk, bucket
 
 **Exact tree**:
-The **Fingerprint tree** built by one neighbour joining over all distinct **Fingerprints**, with no **Blocks**; the reference that **Tree fidelity** is measured against.
+The **Fingerprint tree** built by one neighbour joining over all distinct **Fingerprints**, so one **Block**; the reference that **Tree fidelity** is measured against.
 
 **Partition quality**:
 How well the **Blocks** follow the clades of the **Exact tree**; a property of the grouping alone.

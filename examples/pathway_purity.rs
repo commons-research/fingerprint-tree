@@ -52,16 +52,15 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
 
+// The clade size bands are shared with the Tree fidelity report.
+#[path = "../tests/support/metrics.rs"]
+mod metrics;
+
+use metrics::BANDS;
+
 const KEY_COLUMN: &str = "structure_inchikey";
 const PATHWAY_COLUMN: &str = "structure_taxonomy_npclassifier_01pathway";
 const PATHWAY_SEPARATOR: &str = " $ ";
-/// (label, min annotated leaves, max annotated leaves), both inclusive.
-const BANDS: [(&str, u32, u32); 4] = [
-    ("2-9", 2, 9),
-    ("10-99", 10, 99),
-    ("100-999", 100, 999),
-    (">=1000", 1000, u32::MAX),
-];
 /// Random draws per clade size are `BASELINE_BUDGET / m`, clamped to `1..=MAX_DRAWS`.
 const BASELINE_BUDGET: usize = 200_000;
 const MAX_DRAWS: usize = 20;
@@ -380,7 +379,7 @@ fn main() -> Result<()> {
         let mut band: Vec<(u32, f64)> = scored
             .iter()
             .copied()
-            .filter(|&(m, _)| (low..=high).contains(&m))
+            .filter(|&(m, _)| usize::try_from(m).is_ok_and(|m| (low..=high).contains(&m)))
             .collect();
         if band.is_empty() {
             println!("{label:<9} {:>8}", 0);

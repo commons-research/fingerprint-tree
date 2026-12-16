@@ -22,36 +22,78 @@ pub fn leaf_index(ids: &[String]) -> LeafIndex<'_> {
         .collect()
 }
 
+/// A tree's branches as child lists, with its nodes in breadth-first order from the root (every
+/// node comes before its descendants).
+struct Walk<'a> {
+    children: HashMap<&'a str, Vec<(&'a str, f64)>>,
+    order: Vec<&'a str>,
+}
+
+impl<'a> Walk<'a> {
+    /// `None` for a tree without edges.
+    fn new(edges: &'a [Edge]) -> Option<Self> {
+        let mut children: HashMap<&str, Vec<(&str, f64)>> = HashMap::new();
+        let mut non_roots = HashSet::new();
+        for edge in edges {
+            children
+                .entry(&edge.parent)
+                .or_default()
+                .push((&edge.child, edge.branch_length));
+            non_roots.insert(edge.child.as_str());
+        }
+        let root = edges
+            .iter()
+            .map(|e| e.parent.as_str())
+            .find(|p| !non_roots.contains(p))?;
+        let mut order = vec![root];
+        let mut at = 0;
+        while at < order.len() {
+            if let Some(below) = children.get(order[at]) {
+                order.extend(below.iter().map(|&(child, _)| child));
+            }
+            at += 1;
+        }
+        Some(Self { children, order })
+    }
+
+    fn root(&self) -> &'a str {
+        self.order[0]
+    }
+}
+
+/// The side of a bitset over `leaves` Leaves that is not in `set`, keeping the padding bits of
+/// the last word clear.
+fn complement(set: &mut [u64], leaves: usize) {
+    for word in set.iter_mut() {
+        *word = !*word;
+    }
+    if !leaves.is_multiple_of(64) {
+        *set.last_mut().unwrap() &= (1u64 << (leaves % 64)) - 1;
+    }
+}
+
+/// The Leaves in a bitset, in increasing order.
+fn members(set: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    set.iter().enumerate().flat_map(|(at, &word)| {
+        let mut word = word;
+        std::iter::from_fn(move || {
+            (word != 0).then(|| {
+                let leaf = at * 64 + word.trailing_zeros() as usize;
+                word &= word - 1;
+                leaf
+            })
+        })
+    })
+}
+
 /// The tree induced on the Leaves of `leaves`: every other Leaf is removed, branches no Leaf
 /// hangs from go with them, and each node left with one child is contracted into the branch
 /// below it (lengths add up), so a one-child root disappears and its child becomes the root.
 /// Nodes that remain keep their names. Fewer than two Leaves give no edges.
 pub fn restrict(edges: &[Edge], leaves: &LeafIndex<'_>) -> Vec<Edge> {
-    let mut children: HashMap<&str, Vec<(&str, f64)>> = HashMap::new();
-    let mut non_roots = HashSet::new();
-    for edge in edges {
-        children
-            .entry(&edge.parent)
-            .or_default()
-            .push((&edge.child, edge.branch_length));
-        non_roots.insert(edge.child.as_str());
-    }
-    let Some(root) = edges
-        .iter()
-        .map(|e| e.parent.as_str())
-        .find(|p| !non_roots.contains(p))
-    else {
+    let Some(Walk { children, order }) = Walk::new(edges) else {
         return Vec::new();
     };
-
-    let mut order = vec![root];
-    let mut at = 0;
-    while at < order.len() {
-        if let Some(below) = children.get(order[at]) {
-            order.extend(below.iter().map(|&(child, _)| child));
-        }
-        at += 1;
-    }
 
     // What remains of each subtree: its top node and the length of the contracted path above it.
     let mut top: HashMap<&str, (&str, f64)> = HashMap::new();
@@ -92,27 +134,10 @@ pub fn restrict(edges: &[Edge], leaves: &LeafIndex<'_>) -> Vec<Edge> {
 pub fn bipartitions(edges: &[Edge], index: &LeafIndex<'_>) -> HashSet<Vec<u64>> {
     let leaves = index.len();
     let words = leaves.div_ceil(64);
-    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut non_roots = HashSet::new();
-    for edge in edges {
-        children.entry(&edge.parent).or_default().push(&edge.child);
-        non_roots.insert(edge.child.as_str());
-    }
-    let root = edges
-        .iter()
-        .map(|e| e.parent.as_str())
-        .find(|p| !non_roots.contains(p))
-        .unwrap();
+    let walk = Walk::new(edges).unwrap();
+    let (root, order, children) = (walk.root(), &walk.order, &walk.children);
 
     // Iterative postorder: a node's set is the union of its children's.
-    let mut order = vec![root];
-    let mut at = 0;
-    while at < order.len() {
-        if let Some(below) = children.get(order[at]) {
-            order.extend(below);
-        }
-        at += 1;
-    }
     let mut sets: HashMap<&str, Vec<u64>> = HashMap::new();
     let mut found = HashSet::new();
     for &node in order.iter().rev() {
@@ -120,27 +145,18 @@ pub fn bipartitions(edges: &[Edge], index: &LeafIndex<'_>) -> HashSet<Vec<u64>> 
         match index.get(node) {
             Some(&leaf) => set[leaf / 64] |= 1 << (leaf % 64),
             None => {
-                for child in &children[node] {
+                for &(child, _) in &children[node] {
                     for (word, other) in set.iter_mut().zip(&sets.remove(child).unwrap()) {
                         *word |= other;
                     }
                 }
             }
         }
-        let size: usize = set
-            .iter()
-            .map(|w| usize::try_from(w.count_ones()).unwrap())
-            .sum();
+        let size = clade_size(&set);
         if node != root && size >= 2 && size + 2 <= leaves {
             let mut split = set.clone();
             if split[0] & 1 == 1 {
-                // Take the complement, keeping the padding bits of the last word clear.
-                for word in &mut split {
-                    *word = !*word;
-                }
-                if !leaves.is_multiple_of(64) {
-                    split[words - 1] &= (1u64 << (leaves % 64)) - 1;
-                }
+                complement(&mut split, leaves);
             }
             found.insert(split);
         }
@@ -169,13 +185,13 @@ pub fn normalised_rf_of(a: &HashSet<Vec<u64>>, b: &HashSet<Vec<u64>>) -> f64 {
 }
 
 /// Clade sizes (in Leaves) of the bands of the clade tables: label, then smallest and largest
-/// size, both inclusive. Same bands as `BANDS` in `examples/pathway_purity.rs`, so the reports
-/// line up; keep the two in step.
+/// size, both inclusive. `examples/pathway_purity.rs` includes this module, so the reports
+/// use the same bands.
 pub const BANDS: [(&str, usize, usize); 4] = [
-    ("2–9", 2, 9),
-    ("10–99", 10, 99),
-    ("100–999", 100, 999),
-    ("≥1000", 1000, usize::MAX),
+    ("2-9", 2, 9),
+    ("10-99", 10, 99),
+    ("100-999", 100, 999),
+    (">=1000", 1000, usize::MAX),
 ];
 
 /// The set of Leaves named by `ids`, as a bitset over `index`.
@@ -206,12 +222,7 @@ pub fn clades(edges: &[Edge], index: &LeafIndex<'_>) -> Vec<Vec<u64>> {
         .into_iter()
         .map(|mut side| {
             if 2 * clade_size(&side) > leaves {
-                for word in &mut side {
-                    *word = !*word;
-                }
-                if !leaves.is_multiple_of(64) {
-                    *side.last_mut().unwrap() &= (1u64 << (leaves % 64)) - 1;
-                }
+                complement(&mut side, leaves);
             }
             side
         })
@@ -239,25 +250,7 @@ pub struct Topology {
 
 impl Topology {
     pub fn new(edges: &[Edge], index: &LeafIndex<'_>) -> Self {
-        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-        let mut non_roots = HashSet::new();
-        for edge in edges {
-            children.entry(&edge.parent).or_default().push(&edge.child);
-            non_roots.insert(edge.child.as_str());
-        }
-        let root = edges
-            .iter()
-            .map(|e| e.parent.as_str())
-            .find(|p| !non_roots.contains(p))
-            .unwrap();
-        let mut order = vec![root];
-        let mut at = 0;
-        while at < order.len() {
-            if let Some(below) = children.get(order[at]) {
-                order.extend(below);
-            }
-            at += 1;
-        }
+        let mut order = Walk::new(edges).unwrap().order;
         order.reverse();
 
         let number: HashMap<&str, usize> = order.iter().enumerate().map(|(i, &n)| (n, i)).collect();
@@ -302,19 +295,15 @@ impl Topology {
     /// which gives `|set Δ subtree(v)|`. Linear in the nodes, with no allocation.
     fn distance_with(&self, set: &[u64], shared: &mut [usize]) -> usize {
         shared.fill(0);
-        let mut members = 0;
-        for (at, &word) in set.iter().enumerate() {
-            let mut word = word;
-            while word != 0 {
-                shared[self.leaf_node[at * 64 + word.trailing_zeros() as usize]] = 1;
-                members += 1;
-                word &= word - 1;
-            }
+        let mut count = 0;
+        for leaf in members(set) {
+            shared[self.leaf_node[leaf]] = 1;
+            count += 1;
         }
         let mut nearest = usize::MAX;
         for node in 0..self.parent.len() {
             let inside = shared[node];
-            let differ = members + self.size[node] - 2 * inside;
+            let differ = count + self.size[node] - 2 * inside;
             nearest = nearest.min(differ).min(self.leaves - differ);
             if self.parent[node] != usize::MAX {
                 shared[self.parent[node]] += inside;
@@ -362,18 +351,9 @@ pub fn block_of_leaf(blocks: &[Vec<String>], index: &LeafIndex<'_>) -> Vec<usize
 /// Whether the Leaves of `clade` (a bitset over the index of `block_of`) lie in more than one
 /// Block. Stops at the first Leaf outside the Block of the first.
 pub fn spans_blocks(clade: &[u64], block_of: &[usize]) -> bool {
-    let mut first = None;
-    for (at, &word) in clade.iter().enumerate() {
-        let mut word = word;
-        while word != 0 {
-            let block = block_of[at * 64 + word.trailing_zeros() as usize];
-            if *first.get_or_insert(block) != block {
-                return true;
-            }
-            word &= word - 1;
-        }
-    }
-    false
+    let mut leaves = members(clade).map(|leaf| block_of[leaf]);
+    let first = leaves.next();
+    leaves.any(|block| Some(block) != first)
 }
 
 /// Leaf-to-leaf path lengths (cophenetic distances) of a tree, one per Leaf pair in the order
